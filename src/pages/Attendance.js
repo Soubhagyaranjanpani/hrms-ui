@@ -1,18 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
-import { FaSearch, FaCalendarAlt, FaCheckCircle, FaTimesCircle, FaClock, FaEye, FaUmbrellaBeach, FaChevronLeft, FaChevronRight } from 'react-icons/fa';
+import { FaSearch, FaCalendarAlt, FaCheckCircle, FaTimesCircle, FaClock, FaUmbrellaBeach, FaChevronLeft, FaChevronRight, FaChevronDown, FaEye, FaHistory } from 'react-icons/fa';
 import { BASE_URL, API_ENDPOINTS, STORAGE_KEYS } from '../config/api.config';
 import { toast, ToastContainer } from '../components/Toast';
-import LoadingSpinner from '../components/LoadingSpinner';
-import ShiftPunchWidget from '../components/ShiftPunchWidget';
 import {
-  getUnifiedTodayAttendance,
-  getCurrentUserAttendanceLogs,
   filterBackendRecordsForCurrentEmployee,
-  recordMatchesCurrentEmployee,
-  calculateShiftAttendance,
-  getShiftByCode,
-  format12Hour
+  format12Hour,
+  extractBackendErrorMessage,
+  formatBackendStatusLabel,
+  computeWorkingDaysStats,
+  ATTENDANCE_CALENDAR_SCOPED_CSS
 } from '../utils/rosterUtils';
 
 const normalizeDate = (d) => {
@@ -60,14 +57,25 @@ const getTodayStr = () => {
   return `${year}-${month}-${day}`;
 };
 
+const PAGE_SIZE = 5;
+
 const MyAttendance = ({ user }) => {
   const [records, setRecords] = useState([]);
+  const [dashRawRecords, setDashRawRecords] = useState([]);
+  const [myRawRecords, setMyRawRecords] = useState([]);
+  const [backendSummary, setBackendSummary] = useState(null);
+  const [myShift, setMyShift] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [statusFilter, setStatusFilter] = useState('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  // Active toggle panel: null | 'calendar' | 'history'
+  const [activePanel, setActivePanel] = useState(null);
   const [currentMonth, setCurrentMonth] = useState(new Date());
+  const requestSeqRef = useRef(0);
 
   // ── Employee Joining Date Detection ──────────────────────────
   const [joiningDate, setJoiningDate] = useState(() => {
@@ -105,7 +113,7 @@ const MyAttendance = ({ user }) => {
     fetchEmployeeJoiningDate();
   }, []);
 
-  const getAuthConfig = () => {
+  const getAuthConfig = useCallback(() => {
     const rawToken = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN) || 
                      localStorage.getItem('jwtToken') || 
                      localStorage.getItem('token');
@@ -116,7 +124,7 @@ const MyAttendance = ({ user }) => {
         'Content-Type': 'application/json'
       }
     };
-  };
+  }, []);
 
   const parseAttendanceRecords = (data) => {
     if (!data) return [];
@@ -134,299 +142,178 @@ const MyAttendance = ({ user }) => {
     return [];
   };
 
-  const formatTime = (timeString) => {
-    if (!timeString) return '--:--';
-    try {
-      const timePart = timeString.split('.')[0];
-      const [hours, minutes] = timePart.split(':');
-      const date = new Date();
-      date.setHours(parseInt(hours), parseInt(minutes));
-      return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-    } catch (error) {
-      return timeString;
-    }
-  };
-
-  const mergeOnSiteAttendance = (baseRecords) => {
-    let recordsList = [...(baseRecords || [])];
-    try {
-      const onSiteStored = JSON.parse(localStorage.getItem('hrms_onsite_attendance') || '[]');
-      const clientVerifications = JSON.parse(localStorage.getItem('hrms_client_verifications') || '[]');
-      const currentEmp = (localStorage.getItem(STORAGE_KEYS.USERNAME) || localStorage.getItem('username') || '').trim().toLowerCase();
-      const currentEmpId = String(localStorage.getItem(STORAGE_KEYS.EMPLOYEE_ID) || localStorage.getItem('employeeId') || '').trim();
-      let userData = {};
-      try { userData = JSON.parse(localStorage.getItem(STORAGE_KEYS.USER_DATA) || '{}'); } catch {}
-      const userEmail = String(userData.email || '').trim().toLowerCase();
-      const userName = String(userData.name || '').trim().toLowerCase();
-      const userEmpId = String(userData.id || userData.employeeId || '').trim();
-
-      const matchUser = (emp, empId, name) => {
-        const e = String(emp || '').trim().toLowerCase();
-        const id = String(empId || '').trim();
-        const n = String(name || '').trim().toLowerCase();
-
-        if (!e && !id && !n) return false;
-        if (currentEmp) {
-          if (e === currentEmp) return true;
-          if (e && (e.startsWith(currentEmp) || currentEmp.startsWith(e))) return true;
-          const currentPrefix = currentEmp.split('@')[0];
-          if (currentPrefix && (e === currentPrefix || e.startsWith(currentPrefix) || currentPrefix.startsWith(e))) return true;
-        }
-        if (userEmail) {
-          if (e === userEmail) return true;
-          const emailPrefix = userEmail.split('@')[0];
-          if (emailPrefix && (e === emailPrefix || e.startsWith(emailPrefix) || emailPrefix.startsWith(e))) return true;
-        }
-        if (currentEmpId && currentEmpId !== 'null' && currentEmpId !== 'undefined' && id && id === currentEmpId) return true;
-        if (userEmpId && userEmpId !== 'null' && userEmpId !== 'undefined' && id && id === userEmpId) return true;
-        if (userName && n && (n === userName || n.includes(userName) || userName.includes(n))) return true;
-        return false;
-      };
-
-      const approvedDatesMap = {};
-      onSiteStored.forEach(r => {
-        if (matchUser(r.employee, r.employeeId, r.employeeName) && r.date) {
-          const normD = normalizeDate(r.date);
-          approvedDatesMap[normD] = {
-            ...r,
-            date: normD
-          };
-        }
-      });
-
-      clientVerifications.forEach(v => {
-        const isApproved = v.status === 'APPROVED' || v.status === 'ON_SITE_APPROVED';
-        if (isApproved && matchUser(v.submittedBy, v.employeeId, v.submittedByName)) {
-          const vDates = Array.isArray(v.dates) && v.dates.length > 0
-            ? v.dates
-            : (v.date ? [v.date] : (v.visitDate ? [v.visitDate] : []));
-          vDates.forEach(d => {
-            const normD = normalizeDate(d);
-            if (!approvedDatesMap[normD]) {
-              approvedDatesMap[normD] = {
-                id: `verification-${v.id}-${normD}`,
-                date: normD,
-                status: 'PRESENT',
-                onSite: true,
-                workingHours: 9,
-                checkIn: '09:00:00',
-                checkOut: '18:00:00',
-                clientName: v.clientName,
-              };
-            }
-          });
-        }
-      });
-
-      Object.values(approvedDatesMap).forEach(onSiteRec => {
-        const existingIdx = recordsList.findIndex(r => r.date === onSiteRec.date);
-        if (existingIdx >= 0) {
-          recordsList[existingIdx].status = 'PRESENT';
-          recordsList[existingIdx].workingHours = recordsList[existingIdx].workingHours || 9;
-          recordsList[existingIdx].checkIn = recordsList[existingIdx].checkIn || '09:00:00';
-          recordsList[existingIdx].checkOut = recordsList[existingIdx].checkOut || '18:00:00';
-          recordsList[existingIdx].onSite = true;
-          recordsList[existingIdx].clientName = onSiteRec.clientName;
-        } else {
-          recordsList.push({
-            id: onSiteRec.id || `onsite-${onSiteRec.date}`,
-            date: onSiteRec.date,
-            checkIn: onSiteRec.checkIn || '09:00:00',
-            checkOut: onSiteRec.checkOut || '18:00:00',
-            workingHours: onSiteRec.workingHours || 9,
-            status: 'PRESENT',
-            onSite: true,
-            clientName: onSiteRec.clientName,
-          });
-        }
-      });
-    } catch (err) {}
-    return recordsList;
-  };
-
-  const mergeLocalAndShiftAttendance = (baseRecords) => {
-    let list = [...(baseRecords || [])];
-    try {
-      // 1. Merge today's unified punch (scoped to current employee)
-      const todayRecord = getUnifiedTodayAttendance(user);
-      if (todayRecord && todayRecord.date && (todayRecord.checkIn || todayRecord.checkOut)) {
-        const normToday = normalizeDate(todayRecord.date);
-        const existingIdx = list.findIndex(r => normalizeDate(r.date || r.attendanceDate || r.punchDate || r.checkInDate) === normToday);
-        const shiftObj = getShiftByCode(todayRecord.shiftCode || 'GS');
-        const calc = calculateShiftAttendance({
-          checkIn: todayRecord.checkIn,
-          checkOut: todayRecord.checkOut,
-          shift: shiftObj,
-          breakMinutes: shiftObj.breakMinutes || 0
-        });
-
-        const todayMerged = {
-          id: `today-${normToday}`,
-          date: normToday,
-          checkIn: todayRecord.checkIn,
-          checkOut: todayRecord.checkOut,
-          hours: calc.workingHours || todayRecord.workingHours || 0,
-          workingHours: calc.workingHours || todayRecord.workingHours || 0,
-          status: calc.status,
-          statusLabel: calc.statusLabel,
-          shiftCode: todayRecord.shiftCode || shiftObj.code,
-          shiftName: todayRecord.shiftName || shiftObj.name,
-          overtimeHours: calc.overtimeHours || todayRecord.overtimeHours || 0,
-          isLate: calc.isLate,
-          lateMinutes: calc.lateMinutes,
-          isEarlyExit: calc.isEarlyExit,
-          earlyExitMinutes: calc.earlyExitMinutes
-        };
-
-        if (existingIdx >= 0) {
-          list[existingIdx] = { ...list[existingIdx], ...todayMerged };
-        } else {
-          list.push(todayMerged);
-        }
-      }
-
-      // 2. Merge local attendance logs (strictly scoped to current employee)
-      const logs = getCurrentUserAttendanceLogs(user);
-      logs.forEach(logRec => {
-        if (logRec && logRec.date && (logRec.checkIn || logRec.checkOut)) {
-          const normD = normalizeDate(logRec.date);
-          const exIdx = list.findIndex(r => normalizeDate(r.date || r.attendanceDate || r.punchDate || r.checkInDate) === normD);
-          if (exIdx === -1) {
-            const shiftObj = getShiftByCode(logRec.shiftCode || 'GS');
-            const calc = calculateShiftAttendance({
-              checkIn: logRec.checkIn,
-              checkOut: logRec.checkOut,
-              shift: shiftObj,
-              breakMinutes: shiftObj.breakMinutes || 0
-            });
-            list.push({
-              id: `log-${normD}`,
-              date: normD,
-              checkIn: logRec.checkIn,
-              checkOut: logRec.checkOut,
-              hours: calc.workingHours || logRec.workingHours || 0,
-              workingHours: calc.workingHours || logRec.workingHours || 0,
-              status: calc.status,
-              statusLabel: calc.statusLabel,
-              shiftCode: logRec.shiftCode || shiftObj.code,
-              shiftName: logRec.shiftName || shiftObj.name,
-              overtimeHours: calc.overtimeHours || 0,
-              isLate: calc.isLate,
-              lateMinutes: calc.lateMinutes
-            });
-          }
-        }
-      });
-    } catch (e) {
-      console.warn('Error merging local shift attendance:', e);
-    }
-    return list;
-  };
-
-  const fetchAttendance = async (showRefreshMessage = false) => {
+  const fetchAttendance = useCallback(async (showRefreshMessage = false) => {
+    const seq = ++requestSeqRef.current;
     if (showRefreshMessage) {
       setRefreshing(true);
     } else {
       setLoading(true);
     }
-    
+    setErrorMsg('');
+
     try {
-      let rawRecords = [];
-      try {
-        const response = await axios.get(API_ENDPOINTS.GET_MY_ATTENDANCE, getAuthConfig());
-        rawRecords = filterBackendRecordsForCurrentEmployee(parseAttendanceRecords(response.data), user);
-      } catch (err) {
-        console.warn('GET_MY_ATTENDANCE failed, attempting dashboard fallback:', err);
-      }
+      const targetMonthNum = selectedMonth + 1;
+      const targetYearNum = selectedYear;
 
-      // If /my returned no records, attempt fallback to /dashboard endpoint
-      if (rawRecords.length === 0) {
-        try {
-          const dashRes = await axios.get(API_ENDPOINTS.GET_DASHBOARD, {
-            params: { month: selectedMonth + 1, year: selectedYear },
-            ...getAuthConfig()
-          });
-          rawRecords = filterBackendRecordsForCurrentEmployee(parseAttendanceRecords(dashRes.data), user);
-        } catch (e) {
-          // ignore
+      const [myRes, dashRes, sumRes, shiftRes] = await Promise.allSettled([
+        axios.get(API_ENDPOINTS.GET_MY_ATTENDANCE, getAuthConfig()),
+        axios.get(API_ENDPOINTS.GET_DASHBOARD, {
+          params: { month: targetMonthNum, year: targetYearNum },
+          ...getAuthConfig()
+        }),
+        axios.get(API_ENDPOINTS.GET_SUMMARY, {
+          params: { month: targetMonthNum, year: targetYearNum },
+          ...getAuthConfig()
+        }),
+        axios.get(API_ENDPOINTS.GET_MY_SHIFT, getAuthConfig())
+      ]);
+
+      if (seq !== requestSeqRef.current) return;
+
+      let resolvedShift = null;
+      if (shiftRes.status === 'fulfilled') {
+        const sObj = shiftRes.value.data?.response || shiftRes.value.data?.data || shiftRes.value.data;
+        if (sObj && sObj.code && sObj.startTime && sObj.endTime && sObj.isActive !== false) {
+          resolvedShift = sObj;
+          setMyShift(sObj);
+        } else {
+          setMyShift(null);
         }
+      } else {
+        setMyShift(null);
       }
 
-      const attendanceData = mergeLocalAndShiftAttendance(mergeOnSiteAttendance(rawRecords));
-      
-      const transformedData = attendanceData.map(record => {
+      if (sumRes.status === 'fulfilled') {
+        const sData = sumRes.value.data?.response || sumRes.value.data?.data || sumRes.value.data;
+        if (sData && typeof sData === 'object') {
+          setBackendSummary({
+            presentDays: Number(sData.presentDays ?? 0),
+            absentDays: Number(sData.absentDays ?? 0),
+            leaveDays: Number(sData.leaveDays ?? 0),
+            halfDays: Number(sData.halfDays ?? 0),
+            totalWorkingHours: Number(sData.totalWorkingHours ?? 0)
+          });
+        } else {
+          setBackendSummary(null);
+        }
+      } else {
+        setBackendSummary(null);
+      }
+
+      const myRecords = myRes.status === 'fulfilled'
+        ? filterBackendRecordsForCurrentEmployee(
+            parseAttendanceRecords(myRes.value.data).filter(r => r && r.isDeleted !== true),
+            user
+          )
+        : [];
+
+      const dashRecords = dashRes.status === 'fulfilled'
+        ? filterBackendRecordsForCurrentEmployee(
+            parseAttendanceRecords(dashRes.value.data).filter(r => r && r.isDeleted !== true),
+            user
+          )
+        : [];
+
+      if (myRes.status === 'rejected' && dashRes.status === 'rejected') {
+        const errMessage = extractBackendErrorMessage(myRes.reason || dashRes.reason, 'Failed to fetch attendance records');
+        setErrorMsg(errMessage);
+        setRecords([]);
+        setDashRawRecords([]);
+        setMyRawRecords([]);
+        toast.error('Error', errMessage);
+        return;
+      }
+
+      setDashRawRecords(dashRecords);
+      setMyRawRecords(myRecords);
+
+      // Merge /dashboard calendar days with /my punch details by YYYY-MM-DD
+      const byDate = {};
+      const upsert = (record, fromMy) => {
         const rawDate = record.date || record.attendanceDate || record.punchDate || record.checkInDate;
         const normDate = normalizeDate(rawDate);
-        const checkIn = record.checkIn || record.inTime || record.punchIn;
-        const checkOut = record.checkOut || record.outTime || record.punchOut;
-        const status = normalizeStatus(record.status || record.attendanceStatus, checkIn);
+        if (!normDate) return;
+        const checkIn = record.checkIn || record.inTime || record.punchIn || null;
+        const checkOut = record.checkOut || record.outTime || record.punchOut || null;
+        const prev = byDate[normDate] || {};
+        const mergedCheckIn = fromMy ? (checkIn ?? prev.checkIn ?? null) : (prev.checkIn ?? checkIn ?? null);
+        const mergedCheckOut = fromMy ? (checkOut ?? prev.checkOut ?? null) : (prev.checkOut ?? checkOut ?? null);
+        const rawStatus = fromMy
+          ? (record.status || record.attendanceStatus || prev.status)
+          : (prev.status && prev.status !== 'PENDING' ? prev.status : (record.status || record.attendanceStatus));
+        const status = normalizeStatus(rawStatus, mergedCheckIn);
 
-        return {
-          id: record.id,
+        byDate[normDate] = {
+          id: record.id ?? prev.id,
           date: normDate,
-          checkIn,
-          checkOut,
-          hours: record.workingHours !== undefined ? record.workingHours : (record.hours || 0),
+          checkIn: mergedCheckIn,
+          checkOut: mergedCheckOut,
+          hours: record.workingHours !== undefined && record.workingHours !== null
+            ? Number(record.workingHours)
+            : (record.hours !== undefined && record.hours !== null ? Number(record.hours) : (prev.hours ?? 0)),
           status,
-          statusLabel: record.statusLabel,
-          shiftCode: record.shiftCode || 'GS',
-          shiftName: record.shiftName || 'General Shift',
-          overtimeHours: record.overtimeHours || record.overtime || 0,
-          isLate: record.isLate,
-          lateMinutes: record.lateMinutes,
-          leaveType: record.leaveType || null,
-          employeeName: record.employeeName || record.name,
-          onSite: record.onSite,
-          clientName: record.clientName
+          statusLabel: record.statusLabel || prev.statusLabel,
+          shiftCode: record.shiftCode || prev.shiftCode || resolvedShift?.code || '',
+          shiftName: record.shiftName || prev.shiftName || resolvedShift?.name || '',
+          overtimeHours: record.overtimeHours !== undefined && record.overtimeHours !== null
+            ? Number(record.overtimeHours)
+            : (record.overtime !== undefined && record.overtime !== null ? Number(record.overtime) : (prev.overtimeHours ?? 0)),
+          isLate: record.isLate ?? prev.isLate,
+          lateMinutes: record.lateMinutes ?? prev.lateMinutes,
+          leaveType: record.leaveType || prev.leaveType || null,
+          employeeName: record.employeeName || record.name || prev.employeeName,
+          onSite: record.onSite ?? prev.onSite,
+          clientName: record.clientName || prev.clientName
         };
-      });
-      
+      };
+
+      dashRecords.forEach(r => upsert(r, false));
+      myRecords.forEach(r => upsert(r, true));
+
+      const transformedData = Object.values(byDate);
       setRecords(transformedData);
-      
+
       if (showRefreshMessage) {
         toast.success('Success', 'Attendance records refreshed successfully');
       }
     } catch (error) {
-      console.error('Error fetching attendance:', error);
-      const message = error.response?.data?.message || 'Failed to fetch attendance records';
+      if (seq !== requestSeqRef.current) return;
+      const message = extractBackendErrorMessage(error, 'Failed to fetch attendance records');
+      setErrorMsg(message);
       toast.error('Error', message);
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  };
+  }, [selectedMonth, selectedYear, user, getAuthConfig]);
 
   useEffect(() => {
     fetchAttendance();
 
-    const handleSync = (e) => {
-      if (e?.detail && !recordMatchesCurrentEmployee(e.detail, user)) return;
+    const handleSync = () => {
       fetchAttendance();
     };
 
-    window.addEventListener('hrms_client_verification_updated', handleSync);
     window.addEventListener('hrms_attendance_updated', handleSync);
-    window.addEventListener('hrms_today_punches_updated', handleSync);
-    window.addEventListener('storage', handleSync);
 
     return () => {
-      window.removeEventListener('hrms_client_verification_updated', handleSync);
       window.removeEventListener('hrms_attendance_updated', handleSync);
-      window.removeEventListener('hrms_today_punches_updated', handleSync);
-      window.removeEventListener('storage', handleSync);
     };
-  }, [user]);
+  }, [fetchAttendance]);
 
-  // Sync current month with selected month/year
+  // Sync current month with selected month/year and reset table pagination
   useEffect(() => {
     setCurrentMonth(new Date(selectedYear, selectedMonth, 1));
   }, [selectedMonth, selectedYear]);
 
-  const getStatusText = (record) => {
-    if (record.status === 'LEAVE' && record.leaveType) {
-      return `${record.status} (${record.leaveType})`;
-    }
-    return record.status || 'PENDING';
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedMonth, selectedYear, statusFilter]);
+
+  const togglePanel = (panelName) => {
+    setActivePanel((prev) => (prev === panelName ? null : panelName));
   };
 
   // Calendar generation logic
@@ -444,70 +331,70 @@ const MyAttendance = ({ user }) => {
   };
 
   const isFutureDate = (dateStr) => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const checkDate = new Date(dateStr);
-    checkDate.setHours(0, 0, 0, 0);
-    return checkDate > today;
+    return normalizeDate(dateStr) > getTodayStr();
   };
 
   const getDateStatusClass = (dateStr) => {
-    if (isFutureDate(dateStr)) return '';
-    
     const record = getAttendanceForDate(dateStr);
-    const hasWorked = record && (
-      record.status === 'PRESENT' || 
-      record.status === 'HALF_DAY' || 
-      record.status === 'LEAVE' || 
-      record.onSite ||
-      Boolean(record.checkIn)
-    );
+    if (!record) return '';
 
-    // If date is before joining date AND record is not marked present/leave, show as blank
+    const status = normalizeStatus(record.status, record.checkIn);
+    const isScheduledOffOrLeave = status === 'WEEKEND' || status === 'HOLIDAY' || status === 'LEAVE';
+
+    if (isFutureDate(dateStr) && !isScheduledOffOrLeave) return '';
+
+    const hasWorked =
+      record.status === 'PRESENT' ||
+      record.status === 'HALF_DAY' ||
+      record.status === 'LEAVE' ||
+      record.status === 'HOLIDAY' ||
+      record.status === 'WEEKEND' ||
+      record.onSite ||
+      Boolean(record.checkIn);
+
     if (joiningDate && normalizeDate(dateStr) < normalizeDate(joiningDate) && !hasWorked) {
       return '';
     }
-    
-    if (!record) return '';
-    
-    const status = normalizeStatus(record.status, record.checkIn);
 
-    // Apply status filter to calendar view
     if (statusFilter !== 'all') {
       if (status.toLowerCase() !== statusFilter.toLowerCase()) {
         return '';
       }
     }
-    
-    switch(status) {
+
+    switch (status) {
       case 'PRESENT': return 'calendar-day-present';
       case 'ABSENT': return 'calendar-day-absent';
       case 'LEAVE': return 'calendar-day-leave';
       case 'WEEKEND': return 'calendar-day-weekend';
       case 'HALF_DAY': return 'calendar-day-halfday';
+      case 'HOLIDAY': return 'calendar-day-holiday';
       default: return '';
     }
   };
 
   const getStatusTooltip = (dateStr) => {
     const record = getAttendanceForDate(dateStr);
+    const status = record ? normalizeStatus(record.status, record.checkIn) : '';
     const hasWorked = record && (
-      record.status === 'PRESENT' || 
-      record.status === 'HALF_DAY' || 
-      record.status === 'LEAVE' || 
+      status === 'PRESENT' ||
+      status === 'HALF_DAY' ||
+      status === 'LEAVE' ||
+      status === 'HOLIDAY' ||
+      status === 'WEEKEND' ||
       record.onSite ||
       Boolean(record.checkIn)
     );
     if (joiningDate && normalizeDate(dateStr) < normalizeDate(joiningDate) && !hasWorked) {
       return 'Not Joined Yet';
     }
+    if (status === 'WEEKEND') return 'Weekly Off (Weekend)';
+    if (status === 'HOLIDAY') return 'Company Holiday';
+    if (status === 'LEAVE') return record.leaveType ? `LEAVE (${record.leaveType})` : 'Approved Leave';
     if (isFutureDate(dateStr)) return 'Future date - No data yet';
     if (!record) return 'No record';
-    if (record.status === 'LEAVE' && record.leaveType) {
-      return `${record.status} (${record.leaveType})`;
-    }
-    if (record.workingHours) {
-      return `${record.status} - ${record.workingHours.toFixed(1)} hrs`;
+    if (record.hours > 0) {
+      return `${record.status} - ${Number(record.hours).toFixed(1)} hrs`;
     }
     return record.status;
   };
@@ -520,12 +407,10 @@ const MyAttendance = ({ user }) => {
     const today = getTodayStr();
     
     const days = [];
-    // Add empty cells for days before month starts
     for (let i = 0; i < firstDay; i++) {
       days.push(<div key={`empty-${i}`} className="calendar-day empty"></div>);
     }
     
-    // Add cells for each day of the month
     for (let day = 1; day <= daysInMonth; day++) {
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       const isToday = dateStr === today;
@@ -534,13 +419,13 @@ const MyAttendance = ({ user }) => {
       const isFuture = isFutureDate(dateStr);
       
       days.push(
-        <div 
-          key={day} 
-          className={`calendar-day ${statusClass} ${isToday ? 'calendar-day-today' : ''} ${isFuture ? 'calendar-day-future' : ''}`}
+        <div
+          key={day}
+          className={`calendar-day ${statusClass} ${isToday ? 'calendar-day-today' : ''} ${isFuture && !statusClass ? 'calendar-day-future' : ''}`}
           title={tooltip}
         >
           <span className="calendar-day-number">{day}</span>
-          {statusClass && !isFuture && <span className="calendar-day-indicator"></span>}
+          {statusClass && <span className="calendar-day-indicator"></span>}
         </div>
       );
     }
@@ -558,38 +443,45 @@ const MyAttendance = ({ user }) => {
   const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const weekDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-  // Calculate summary stats for the selected month/year
+  // Verified full-month statistics computed from complete backend dataset (independent of pagination)
+  const workingStats = computeWorkingDaysStats({
+    dashboardRecords: dashRawRecords,
+    myRecords: myRawRecords,
+    summaryData: backendSummary,
+    month: selectedMonth + 1,
+    year: selectedYear,
+    todayYMD: getTodayStr(),
+    joiningDate
+  });
+
+  // Month records excluding future/unmarked PENDING placeholders for clean 5-row paginated history
   const monthRecords = records.filter(record => {
     if (!record || !record.date) return false;
     const norm = normalizeDate(record.date);
     if (!norm) return false;
     const parts = norm.split('-');
-    if (parts.length >= 2) {
-      return (parseInt(parts[1], 10) - 1) === selectedMonth && parseInt(parts[0], 10) === selectedYear;
-    }
-    const recordDate = new Date(record.date);
-    return recordDate.getMonth() === selectedMonth && recordDate.getFullYear() === selectedYear;
+    const inMonth = parts.length >= 2
+      ? ((parseInt(parts[1], 10) - 1) === selectedMonth && parseInt(parts[0], 10) === selectedYear)
+      : false;
+    if (!inMonth) return false;
+    const st = normalizeStatus(record.status, record.checkIn);
+    if (st === 'PENDING') return false;
+    return true;
   });
-  
-  // Calculate attendance metrics: keep present/halfday/leave records, and exclude pre-joining absents
-  const activeRecords = monthRecords.filter(r => {
-    if (!joiningDate) return true;
-    const normDate = normalizeDate(r.date);
-    const normJoin = normalizeDate(joiningDate);
-    const status = normalizeStatus(r.status, r.checkIn);
-    if (status === 'PRESENT' || status === 'HALF_DAY' || status === 'LEAVE' || r.onSite || r.checkIn) return true;
-    return normDate >= normJoin;
-  });
-  const workingDaysRecords = activeRecords.filter(r => normalizeStatus(r.status, r.checkIn) !== 'WEEKEND');
-  
-  const summary = {
-    total: workingDaysRecords.length,
-    present: workingDaysRecords.filter(r => normalizeStatus(r.status, r.checkIn) === 'PRESENT').length,
-    absent: workingDaysRecords.filter(r => normalizeStatus(r.status, r.checkIn) === 'ABSENT').length,
-    halfDay: workingDaysRecords.filter(r => normalizeStatus(r.status, r.checkIn) === 'HALF_DAY').length,
-    leave: workingDaysRecords.filter(r => normalizeStatus(r.status, r.checkIn) === 'LEAVE').length,
-    totalHours: workingDaysRecords.reduce((sum, r) => sum + (r.hours || 0), 0).toFixed(1)
-  };
+
+  const filteredTableRecords = monthRecords
+    .filter(r => {
+      if (statusFilter === 'all') return true;
+      return normalizeStatus(r.status, r.checkIn).toLowerCase() === statusFilter.toLowerCase();
+    })
+    .slice()
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  const totalTableRecords = filteredTableRecords.length;
+  const totalPages = Math.max(1, Math.ceil(totalTableRecords / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIdx = (safePage - 1) * PAGE_SIZE;
+  const paginatedRecords = filteredTableRecords.slice(startIdx, startIdx + PAGE_SIZE);
 
   const currentYear = new Date().getFullYear();
   const years = Array.from({ length: 5 }, (_, i) => currentYear - 2 + i);
@@ -598,87 +490,199 @@ const MyAttendance = ({ user }) => {
   return (
     <>
       <ToastContainer />
-      <div className="attendance-root">
-        {refreshing && (
-          <div className="emp-modal-overlay">
-            <LoadingSpinner message="Refreshing records..." />
+      <div className="attendance-root" style={{ maxWidth: '100%', overflowX: 'hidden' }}>
+        <style>{`
+          ${ATTENDANCE_CALENDAR_SCOPED_CSS}
+          .dual-panel-switcher {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-bottom: 14px;
+          }
+          .dual-panel-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            padding: 13px 18px;
+            border-radius: 12px;
+            border: 1.5px solid #e2e8f0;
+            background: #ffffff;
+            color: #475569;
+            font-size: 14px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+          }
+          .dual-panel-btn:hover {
+            border-color: #cbd5e1;
+            background: #f8fafc;
+            transform: translateY(-1px);
+          }
+          .dual-panel-btn.is-active {
+            background: linear-gradient(135deg, #6B1E2E 0%, #8f293e 100%);
+            color: #ffffff;
+            border-color: #6B1E2E;
+            box-shadow: 0 8px 18px -4px rgba(107, 30, 46, 0.35);
+          }
+          .dual-panel-badge {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.08);
+            color: inherit;
+          }
+          .dual-panel-btn.is-active .dual-panel-badge {
+            background: rgba(255, 255, 255, 0.2);
+            color: #ffffff;
+          }
+          .dual-panel-chevron {
+            transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+            opacity: 0.8;
+          }
+          .dual-panel-btn.is-active .dual-panel-chevron {
+            transform: rotate(180deg);
+            opacity: 1;
+          }
+          .animated-panel-shell {
+            display: grid;
+            grid-template-rows: 0fr;
+            opacity: 0;
+            transform: translateY(-6px);
+            transition: grid-template-rows 0.36s cubic-bezier(0.4, 0, 0.2, 1),
+                        opacity 0.26s ease,
+                        transform 0.32s cubic-bezier(0.4, 0, 0.2, 1);
+            pointer-events: none;
+          }
+          .animated-panel-shell.is-open {
+            grid-template-rows: 1fr;
+            opacity: 1;
+            transform: translateY(0);
+            pointer-events: auto;
+            margin-bottom: 12px;
+          }
+          .animated-panel-inner {
+            overflow: hidden;
+            min-height: 0;
+          }
+          .fit-calendar-wrap .calendar-grid {
+            width: 100%;
+            max-width: 100%;
+          }
+          .fit-calendar-wrap .calendar-day {
+            min-height: 44px;
+            padding: 6px;
+          }
+          @media (max-width: 600px) {
+            .dual-panel-switcher {
+              grid-template-columns: 1fr;
+            }
+          }
+        `}</style>
+
+        {myShift && myShift.startTime && myShift.endTime && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '12px' }}>
+            <span style={{ padding: '5px 12px', borderRadius: '999px', fontSize: '11.5px', fontWeight: '700', background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }}>
+              Shift: {myShift.name || myShift.code} ({format12Hour(myShift.startTime)} – {format12Hour(myShift.endTime)})
+            </span>
           </div>
         )}
 
-        <div className="attendance-header">
-          <h1>My Attendance History</h1>
-          <p>View and track all your attendance records and monthly calendar</p>
-        </div>
+        {errorMsg && (
+          <div style={{ marginBottom: '16px', padding: '12px 16px', borderRadius: '12px', background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+            <span style={{ fontSize: '13px', fontWeight: '500' }}>{errorMsg}</span>
+            <button type="button" onClick={() => fetchAttendance(true)} style={{ padding: '6px 14px', borderRadius: '8px', border: '1px solid #fca5a5', background: '#fff', color: '#b91c1c', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}>
+              Retry
+            </button>
+          </div>
+        )}
 
-        {/* ── Shift Punch Widget ── */}
-        <ShiftPunchWidget user={user} embeddedMode={true} />
+        {/* Summary Cards - Verified Backend Totals */}
+        {!errorMsg && (
+          <div className="summary-grid" style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+            gap: '12px',
+            marginBottom: '20px'
+          }}>
+            {loading ? (
+              Array.from({ length: 6 }).map((_, idx) => (
+                <div key={idx} className="stat-card attendance-stat attendance-skeleton" style={{ padding: '14px', height: '92px' }} />
+              ))
+            ) : (
+              <>
+                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
+                  <div className="stat-label" style={{ fontSize: '11px' }}>
+                    <FaCalendarAlt size={11} style={{ marginRight: '4px' }} />
+                    Working Days
+                  </div>
+                  <div className="stat-value total" style={{ fontSize: '24px' }}>
+                    {workingStats.scheduledWorkingDays != null ? workingStats.scheduledWorkingDays : 'N/A'}
+                  </div>
+                  <div className="stat-trend" style={{ fontSize: '10px' }}>
+                    {workingStats.elapsedWorkingDays != null ? `${workingStats.elapsedWorkingDays} elapsed to date` : 'Calendar unavailable'}
+                  </div>
+                </div>
 
-        {/* Summary Cards - Compact */}
-        <div className="summary-grid" style={{ 
-          display: 'grid', 
-          gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', 
-          gap: '16px',
-          marginBottom: '24px'
-        }}>
-          <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-            <div className="stat-label" style={{ fontSize: '11px' }}>
-              <FaCalendarAlt size={11} style={{ marginRight: '4px' }} />
-              Working Days
-            </div>
-            <div className="stat-value total" style={{ fontSize: '28px' }}>{summary.total}</div>
-            <div className="stat-trend" style={{ fontSize: '10px' }}>Excluding weekends</div>
-          </div>
-          
-          <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-            <div className="stat-label" style={{ fontSize: '11px' }}>
-              <FaCheckCircle size={11} style={{ marginRight: '4px' }} />
-              Present
-            </div>
-            <div className="stat-value present" style={{ fontSize: '28px' }}>{summary.present}</div>
-            <div className="stat-trend" style={{ fontSize: '10px' }}>
-              {summary.total > 0 ? ((summary.present / summary.total) * 100).toFixed(1) : 0}% rate
-            </div>
-          </div>
-          
-          <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-            <div className="stat-label" style={{ fontSize: '11px' }}>
-              <FaClock size={11} style={{ marginRight: '4px' }} />
-              Half Day
-            </div>
-            <div className="stat-value late" style={{ fontSize: '28px' }}>{summary.halfDay}</div>
-            <div className="stat-trend" style={{ fontSize: '10px' }}>Partial attendance</div>
-          </div>
+                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
+                  <div className="stat-label" style={{ fontSize: '11px' }}>
+                    <FaCheckCircle size={11} style={{ marginRight: '4px' }} />
+                    Present
+                  </div>
+                  <div className="stat-value present" style={{ fontSize: '24px' }}>{workingStats.presentDays}</div>
+                  <div className="stat-trend" style={{ fontSize: '10px' }}>
+                    {workingStats.attendancePercentage != null ? `${workingStats.attendancePercentage}% of elapsed` : 'N/A'}
+                  </div>
+                </div>
 
-          <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-            <div className="stat-label" style={{ fontSize: '11px' }}>
-              <FaUmbrellaBeach size={11} style={{ marginRight: '4px' }} />
-              Leave
-            </div>
-            <div className="stat-value" style={{ fontSize: '28px', color: '#8b5cf6' }}>{summary.leave}</div>
-            <div className="stat-trend" style={{ fontSize: '10px' }}>Approved leaves</div>
-          </div>
-          
-          <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-            <div className="stat-label" style={{ fontSize: '11px' }}>
-              <FaTimesCircle size={11} style={{ marginRight: '4px' }} />
-              Absent
-            </div>
-            <div className="stat-value absent" style={{ fontSize: '28px' }}>{summary.absent}</div>
-            <div className="stat-trend" style={{ fontSize: '10px' }}>No attendance</div>
-          </div>
-          
-          <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-            <div className="stat-label" style={{ fontSize: '11px' }}>
-              <FaClock size={11} style={{ marginRight: '4px' }} />
-              Total Hours
-            </div>
-            <div className="stat-value hours" style={{ fontSize: '28px' }}>{summary.totalHours}</div>
-            <div className="stat-trend" style={{ fontSize: '10px' }}>Hours worked</div>
-          </div>
-        </div>
+                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
+                  <div className="stat-label" style={{ fontSize: '11px' }}>
+                    <FaClock size={11} style={{ marginRight: '4px' }} />
+                    Half Day
+                  </div>
+                  <div className="stat-value late" style={{ fontSize: '24px', color: '#d97706' }}>{workingStats.halfDays}</div>
+                  <div className="stat-trend" style={{ fontSize: '10px' }}>Partial attendance</div>
+                </div>
 
-        {/* Filters - Above Calendar */}
-        <div className="filter-card" style={{ marginBottom: '24px' }}>
+                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
+                  <div className="stat-label" style={{ fontSize: '11px' }}>
+                    <FaUmbrellaBeach size={11} style={{ marginRight: '4px' }} />
+                    Approved Leave
+                  </div>
+                  <div className="stat-value" style={{ fontSize: '24px', color: '#3b82f6' }}>{workingStats.leaveDays}</div>
+                  <div className="stat-trend" style={{ fontSize: '10px' }}>
+                    {workingStats.holidaysCount != null ? `${workingStats.holidaysCount} Hol · ${workingStats.weeklyOffsCount} Off` : 'Policy calendar'}
+                  </div>
+                </div>
+
+                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
+                  <div className="stat-label" style={{ fontSize: '11px' }}>
+                    <FaTimesCircle size={11} style={{ marginRight: '4px' }} />
+                    Absent
+                  </div>
+                  <div className="stat-value absent" style={{ fontSize: '24px' }}>{workingStats.absentDays}</div>
+                  <div className="stat-trend" style={{ fontSize: '10px' }}>Excludes future days</div>
+                </div>
+
+                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
+                  <div className="stat-label" style={{ fontSize: '11px' }}>
+                    <FaClock size={11} style={{ marginRight: '4px' }} />
+                    Working Hours
+                  </div>
+                  <div className="stat-value hours" style={{ fontSize: '24px' }}>{Number(workingStats.totalWorkingHours || 0).toFixed(1)}</div>
+                  <div className="stat-trend" style={{ fontSize: '10px' }}>
+                    Overtime: {Number(workingStats.totalOvertimeHours || 0).toFixed(1)} hrs
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Filters */}
+        <div className="filter-card" style={{ marginBottom: '18px' }}>
           <div className="filter-group">
             <div className="filter-item">
               <label><FaCalendarAlt size={12} /> Month</label>
@@ -720,6 +724,7 @@ const MyAttendance = ({ user }) => {
                 <option value="half_day">Half Day</option>
                 <option value="leave">Leave</option>
                 <option value="absent">Absent</option>
+                <option value="holiday">Holiday</option>
                 <option value="weekend">Weekend</option>
               </select>
             </div>
@@ -733,234 +738,298 @@ const MyAttendance = ({ user }) => {
           </div>
         </div>
 
-        {/* Modern Calendar Component */}
-        <div className="attendance-table-card" style={{ overflow: 'visible', marginBottom: '24px' }}>
-          <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
-            <div>
-              <h3 style={{ fontSize: '16px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                Attendance Calendar
-                {statusFilter !== 'all' && (
-                  <span style={{ 
-                    fontSize: '12px', 
-                    fontWeight: '500', 
-                    marginLeft: '10px',
-                    padding: '2px 8px',
-                    background: 'var(--accent-indigo-pale)',
-                    borderRadius: '20px',
-                    color: 'var(--accent-indigo)'
-                  }}>
-                    Filtered: {statusFilter}
-                  </span>
-                )}
-              </h3>
-              <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button onClick={() => changeMonth(-1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }}>
-                <FaChevronLeft size={12} />
-              </button>
-              <button onClick={() => changeMonth(1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }}>
-                <FaChevronRight size={12} />
-              </button>
-            </div>
-          </div>
-          
-          <div style={{ padding: '20px' }}>
-            {loading ? (
-              <div className="attendance-loading" style={{ padding: '40px' }}>
-                <div className="loading-spinner"></div>
-                <p>Loading attendance data...</p>
-              </div>
-            ) : (
-              <>
-                <div className="calendar-grid">
-                  {weekDays.map(day => (
-                    <div key={day} className="calendar-weekday" style={{ fontSize: '13px', padding: '8px' }}>{day}</div>
-                  ))}
-                  {renderCalendar()}
-                </div>
-                
-                {/* Legend */}
-                <div className="calendar-legend" style={{ gap: '12px', paddingTop: '16px' }}>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color present-color"></span>
-                    <span>Present</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color absent-color"></span>
-                    <span>Absent</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color leave-color"></span>
-                    <span>Leave</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color weekend-color"></span>
-                    <span>Weekend</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color halfday-color"></span>
-                    <span>Half Day</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color today-color"></span>
-                    <span>Today</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color future-color"></span>
-                    <span>Future Date</span>
-                  </div>
-                </div>
+        {/* Two Side-by-Side Toggle Buttons (Click to Animate Open / Click Again to Animate Close) */}
+        <div className="dual-panel-switcher" role="tablist" aria-label="Attendance Views">
+          <button
+            type="button"
+            role="tab"
+            aria-expanded={activePanel === 'calendar'}
+            aria-selected={activePanel === 'calendar'}
+            onClick={() => togglePanel('calendar')}
+            className={`dual-panel-btn ${activePanel === 'calendar' ? 'is-active' : ''}`}
+          >
+            <FaCalendarAlt size={15} />
+            <span>Attendance Calendar</span>
+            <span className="dual-panel-badge">
+              {monthNames[currentMonth.getMonth()].slice(0, 3)} {currentMonth.getFullYear()}
+            </span>
+            <FaChevronDown size={11} className="dual-panel-chevron" />
+          </button>
 
-                {/* Filter info message */}
-                {statusFilter !== 'all' && (
-                  <div style={{
-                    marginTop: '20px',
-                    padding: '10px 16px',
-                    background: 'var(--accent-indigo-pale)',
-                    borderRadius: '10px',
-                    textAlign: 'center'
-                  }}>
-                    <p style={{ fontSize: '12px', color: 'var(--accent-indigo)', margin: 0 }}>
-                      🔍 Showing only <strong>{statusFilter}</strong> days in the calendar
-                    </p>
+          <button
+            type="button"
+            role="tab"
+            aria-expanded={activePanel === 'history'}
+            aria-selected={activePanel === 'history'}
+            onClick={() => togglePanel('history')}
+            className={`dual-panel-btn ${activePanel === 'history' ? 'is-active' : ''}`}
+          >
+            <FaHistory size={15} />
+            <span>Attendance History</span>
+            <span className="dual-panel-badge">{totalTableRecords}</span>
+            <FaChevronDown size={11} className="dual-panel-chevron" />
+          </button>
+        </div>
+
+        {/* Animated Panel 1: Attendance Calendar */}
+        <div className={`animated-panel-shell ${activePanel === 'calendar' ? 'is-open' : ''}`} aria-hidden={activePanel !== 'calendar'}>
+          <div className="animated-panel-inner">
+            <div className="attendance-table-card fit-calendar-wrap" style={{ overflow: 'hidden', marginBottom: 0 }}>
+              <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                <div>
+                  <h3 style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-primary)', margin: 0, display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    Attendance Calendar — {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}
+                    {statusFilter !== 'all' && (
+                      <span style={{
+                        fontSize: '11px',
+                        fontWeight: '600',
+                        padding: '2px 8px',
+                        background: 'var(--accent-indigo-pale)',
+                        borderRadius: '20px',
+                        color: 'var(--accent-indigo)'
+                      }}>
+                        Filtered: {statusFilter}
+                      </span>
+                    )}
+                  </h3>
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button type="button" onClick={() => changeMonth(-1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }} title="Previous Month">
+                    <FaChevronLeft size={12} />
+                  </button>
+                  <button type="button" onClick={() => changeMonth(1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }} title="Next Month">
+                    <FaChevronRight size={12} />
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ padding: '16px' }}>
+                {loading ? (
+                  <div className="attendance-loading" style={{ padding: '32px' }}>
+                    <div className="loading-spinner"></div>
+                    <p>Loading attendance data...</p>
                   </div>
+                ) : (
+                  <>
+                    <div className="calendar-grid">
+                      {weekDays.map(day => (
+                        <div key={day} className="calendar-weekday" style={{ fontSize: '12px', padding: '6px' }}>{day}</div>
+                      ))}
+                      {renderCalendar()}
+                    </div>
+                    
+                    {/* Legend */}
+                    <div className="calendar-legend" style={{ gap: '10px', paddingTop: '14px', flexWrap: 'wrap' }}>
+                      <div className="legend-item" style={{ fontSize: '11.5px' }}>
+                        <span className="legend-color present-color"></span>
+                        <span>Present</span>
+                      </div>
+                      <div className="legend-item" style={{ fontSize: '11.5px' }}>
+                        <span className="legend-color absent-color"></span>
+                        <span>Absent</span>
+                      </div>
+                      <div className="legend-item" style={{ fontSize: '11.5px' }}>
+                        <span className="legend-color leave-color"></span>
+                        <span>Leave</span>
+                      </div>
+                      <div className="legend-item" style={{ fontSize: '11.5px' }}>
+                        <span className="legend-color weekend-color"></span>
+                        <span>Weekend</span>
+                      </div>
+                      <div className="legend-item" style={{ fontSize: '11.5px' }}>
+                        <span className="legend-color halfday-color"></span>
+                        <span>Half Day</span>
+                      </div>
+                      <div className="legend-item" style={{ fontSize: '11.5px' }}>
+                        <span className="legend-color holiday-color"></span>
+                        <span>Holiday</span>
+                      </div>
+                      <div className="legend-item" style={{ fontSize: '11.5px' }}>
+                        <span className="legend-color today-color"></span>
+                        <span>Today</span>
+                      </div>
+                      <div className="legend-item" style={{ fontSize: '11.5px' }}>
+                        <span className="legend-color future-color"></span>
+                        <span>Future Date</span>
+                      </div>
+                    </div>
+
+                    {statusFilter !== 'all' && (
+                      <div style={{
+                        marginTop: '14px',
+                        padding: '8px 14px',
+                        background: 'var(--accent-indigo-pale)',
+                        borderRadius: '10px',
+                        textAlign: 'center'
+                      }}>
+                        <p style={{ fontSize: '12px', color: 'var(--accent-indigo)', margin: 0 }}>
+                          🔍 Showing only <strong>{statusFilter}</strong> days in the calendar
+                        </p>
+                      </div>
+                    )}
+                  </>
                 )}
-              </>
-            )}
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Summary Footer */}
-        {!loading && monthRecords.length > 0 && (
-          <div style={{
-            padding: '16px',
-            background: 'var(--bg-surface)',
-            borderRadius: '12px',
-            border: '1px solid var(--border-light)'
-          }}>
-            <div style={{ 
-              display: 'flex', 
-              justifyContent: 'space-between', 
-              alignItems: 'center', 
-              flexWrap: 'wrap',
-              gap: '12px'
-            }}>
-              <div>
-                <span style={{ color: 'var(--text-muted)', fontSize: '13px' }}>
-                  Total records for {monthNames[selectedMonth]} {selectedYear}: {monthRecords.length}
+        {/* Animated Panel 2: Attendance History Table with Pagination */}
+        <div className={`animated-panel-shell ${activePanel === 'history' ? 'is-open' : ''}`} aria-hidden={activePanel !== 'history'}>
+          <div className="animated-panel-inner">
+            <div className="attendance-table-card" style={{ overflow: 'hidden', marginBottom: 0 }}>
+              <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <h3 style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-primary)', margin: 0 }}>
+                  Attendance History ({monthNames[selectedMonth]} {selectedYear})
+                </h3>
+                <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                  Total Records: <strong>{totalTableRecords}</strong>
                 </span>
               </div>
-              <div style={{ display: 'flex', gap: '16px', fontSize: '12px', flexWrap: 'wrap' }}>
-                {summary.present > 0 && (
-                  <span style={{ color: '#10b981' }}>
-                    ✅ Present: {summary.present}
-                  </span>
-                )}
-                {summary.halfDay > 0 && (
-                  <span style={{ color: '#f59e0b' }}>
-                    ⏰ Half Day: {summary.halfDay}
-                  </span>
-                )}
-                {summary.leave > 0 && (
-                  <span style={{ color: '#8b5cf6' }}>
-                    📅 Leave: {summary.leave}
-                  </span>
-                )}
-                {summary.absent > 0 && (
-                  <span style={{ color: '#ef4444' }}>
-                    ❌ Absent: {summary.absent}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
 
-        {/* Attendance Table Card */}
-        <div className="attendance-table-card" style={{ marginTop: '24px', overflow: 'hidden' }}>
-          <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h3 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--text-primary)', margin: 0 }}>
-              Daily Attendance &amp; Shift Log
-            </h3>
-            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-              {monthRecords.length} recorded shift{monthRecords.length === 1 ? '' : 's'}
-            </span>
-          </div>
-
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
-              <thead>
-                <tr style={{ background: 'var(--bg-surface, #f8fafc)', borderBottom: '1px solid var(--border-light, #e2e8f0)', color: 'var(--text-muted, #64748b)' }}>
-                  <th style={{ padding: '12px 16px', fontWeight: '600' }}>Date</th>
-                  <th style={{ padding: '12px 16px', fontWeight: '600' }}>Shift</th>
-                  <th style={{ padding: '12px 16px', fontWeight: '600' }}>Check In</th>
-                  <th style={{ padding: '12px 16px', fontWeight: '600' }}>Check Out</th>
-                  <th style={{ padding: '12px 16px', fontWeight: '600' }}>Hours</th>
-                  <th style={{ padding: '12px 16px', fontWeight: '600' }}>Overtime</th>
-                  <th style={{ padding: '12px 16px', fontWeight: '600' }}>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {monthRecords.length === 0 ? (
-                  <tr>
-                    <td colSpan="7" style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                      No attendance records for {monthNames[selectedMonth]} {selectedYear}. Use the Check-in button above to clock in!
-                    </td>
-                  </tr>
-                ) : (
-                  monthRecords
-                    .slice()
-                    .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
-                    .map((r, i) => (
-                      <tr key={r.id || i} style={{ borderBottom: '1px solid var(--border-light, #f1f5f9)' }}>
-                        <td style={{ padding: '12px 16px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                          {r.date}
-                        </td>
-                        <td style={{ padding: '12px 16px' }}>
-                          <span style={{
-                            padding: '2px 8px',
-                            borderRadius: '6px',
-                            background: '#eff6ff',
-                            color: '#1d4ed8',
-                            fontSize: '11px',
-                            fontWeight: '700'
-                          }}>
-                            {r.shiftCode || 'GS'}
-                          </span>
-                        </td>
-                        <td style={{ padding: '12px 16px', color: r.checkIn ? '#059669' : '#94a3b8' }}>
-                          {r.checkIn ? format12Hour(r.checkIn) : '--:--'}
-                          {r.isLate && <span style={{ fontSize: '10px', color: '#dc2626', marginLeft: '4px' }}>({r.lateMinutes}m late)</span>}
-                        </td>
-                        <td style={{ padding: '12px 16px', color: r.checkOut ? '#dc2626' : '#94a3b8' }}>
-                          {r.checkOut ? format12Hour(r.checkOut) : '--:--'}
-                        </td>
-                        <td style={{ padding: '12px 16px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                          {r.hours > 0 ? `${Number(r.hours).toFixed(1)} hrs` : '--'}
-                        </td>
-                        <td style={{ padding: '12px 16px', color: r.overtimeHours > 0 ? '#10b981' : '#94a3b8', fontWeight: r.overtimeHours > 0 ? '700' : '400' }}>
-                          {r.overtimeHours > 0 ? `+${Number(r.overtimeHours).toFixed(1)} hrs` : '0.0 hrs'}
-                        </td>
-                        <td style={{ padding: '12px 16px' }}>
-                          <span style={{
-                            padding: '3px 8px',
-                            borderRadius: '12px',
-                            fontSize: '11px',
-                            fontWeight: '700',
-                            background: r.status === 'PRESENT' ? '#ecfdf5' : r.status === 'HALF_DAY' ? '#fffbeb' : r.status === 'LEAVE' ? '#f5f3ff' : '#fee2e2',
-                            color: r.status === 'PRESENT' ? '#065f46' : r.status === 'HALF_DAY' ? '#92400e' : r.status === 'LEAVE' ? '#5b21b6' : '#991b1b'
-                          }}>
-                            {r.statusLabel || r.status || 'PENDING'}
-                          </span>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+                  <thead>
+                    <tr style={{ background: 'var(--bg-surface, #f8fafc)', borderBottom: '1px solid var(--border-light, #e2e8f0)', color: 'var(--text-muted, #64748b)' }}>
+                      <th style={{ padding: '10px 14px', fontWeight: '600' }}>Date</th>
+                      <th style={{ padding: '10px 14px', fontWeight: '600' }}>Check In</th>
+                      <th style={{ padding: '10px 14px', fontWeight: '600' }}>Check Out</th>
+                      <th style={{ padding: '10px 14px', fontWeight: '600' }}>Working Hours</th>
+                      <th style={{ padding: '10px 14px', fontWeight: '600' }}>Overtime</th>
+                      <th style={{ padding: '10px 14px', fontWeight: '600' }}>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {loading ? (
+                      Array.from({ length: PAGE_SIZE }).map((_, idx) => (
+                        <tr key={idx}>
+                          <td colSpan="6" style={{ padding: '10px 14px' }}>
+                            <div className="attendance-skeleton" style={{ height: '18px', width: '100%' }} />
+                          </td>
+                        </tr>
+                      ))
+                    ) : paginatedRecords.length === 0 ? (
+                      <tr>
+                        <td colSpan="6" style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                          No attendance records for {monthNames[selectedMonth]} {selectedYear}{statusFilter !== 'all' ? ` matching "${statusFilter}"` : ''}.
                         </td>
                       </tr>
-                    ))
-                )}
-              </tbody>
-            </table>
+                    ) : (
+                      paginatedRecords.map((r, i) => {
+                        const st = normalizeStatus(r.status, r.checkIn);
+                        const badgeStyle =
+                          st === 'PRESENT'
+                            ? { bg: '#ecfdf5', color: '#065f46' }
+                            : st === 'HALF_DAY'
+                            ? { bg: '#fffbeb', color: '#92400e' }
+                            : st === 'LEAVE'
+                            ? { bg: '#eff6ff', color: '#1e40af' }
+                            : st === 'HOLIDAY'
+                            ? { bg: '#f5f3ff', color: '#5b21b6' }
+                            : st === 'WEEKEND'
+                            ? { bg: '#f1f5f9', color: '#475569' }
+                            : { bg: '#fef2f2', color: '#991b1b' };
+
+                        return (
+                          <tr key={r.id || r.date || i} style={{ borderBottom: '1px solid var(--border-light, #f1f5f9)' }}>
+                            <td style={{ padding: '10px 14px', fontWeight: '600', color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
+                              {r.date}
+                            </td>
+                            <td style={{ padding: '10px 14px', color: r.checkIn ? '#059669' : '#94a3b8', whiteSpace: 'nowrap' }}>
+                              {r.checkIn ? format12Hour(r.checkIn) : '--:--'}
+                            </td>
+                            <td style={{ padding: '10px 14px', color: r.checkOut ? '#dc2626' : '#94a3b8', whiteSpace: 'nowrap' }}>
+                              {r.checkOut ? format12Hour(r.checkOut) : '--:--'}
+                            </td>
+                            <td style={{ padding: '10px 14px', fontWeight: '600', color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
+                              {Number(r.hours) > 0 ? `${Number(r.hours).toFixed(2)} hrs` : '--'}
+                            </td>
+                            <td style={{ padding: '10px 14px', color: Number(r.overtimeHours) > 0 ? '#10b981' : '#94a3b8', fontWeight: Number(r.overtimeHours) > 0 ? '700' : '400', whiteSpace: 'nowrap' }}>
+                              {Number(r.overtimeHours) > 0 ? `+${Number(r.overtimeHours).toFixed(2)} hrs` : '0.0 hrs'}
+                            </td>
+                            <td style={{ padding: '10px 14px' }}>
+                              <span style={{
+                                padding: '3px 9px',
+                                borderRadius: '999px',
+                                fontSize: '11px',
+                                fontWeight: '700',
+                                background: badgeStyle.bg,
+                                color: badgeStyle.color
+                              }}>
+                                {r.status === 'LEAVE' && r.leaveType
+                                  ? `Leave (${r.leaveType})`
+                                  : formatBackendStatusLabel(st, r.checkIn, r.checkOut)}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {totalTableRecords > 0 && (
+                <div style={{
+                  padding: '12px 18px',
+                  borderTop: '1px solid var(--border-light, #e2e8f0)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                  fontSize: '12px',
+                  color: '#475569'
+                }}>
+                  <span>
+                    Showing <strong>{startIdx + 1}–{Math.min(startIdx + PAGE_SIZE, totalTableRecords)}</strong> of <strong>{totalTableRecords}</strong> records • Page <strong>{safePage}</strong> of <strong>{totalPages}</strong>
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                      disabled={safePage <= 1}
+                      className="calendar-nav-btn"
+                      style={{ padding: '6px 12px', fontSize: '12px', fontWeight: '600', opacity: safePage <= 1 ? 0.45 : 1, cursor: safePage <= 1 ? 'not-allowed' : 'pointer' }}
+                    >
+                      Previous
+                    </button>
+
+                    {Array.from({ length: totalPages }, (_, idx) => idx + 1).map(pageNum => (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        onClick={() => setCurrentPage(pageNum)}
+                        style={{
+                          minWidth: '30px',
+                          height: '30px',
+                          padding: '0 8px',
+                          borderRadius: '8px',
+                          border: pageNum === safePage ? '1px solid #6B1E2E' : '1px solid #e2e8f0',
+                          background: pageNum === safePage ? '#6B1E2E' : '#ffffff',
+                          color: pageNum === safePage ? '#ffffff' : '#334155',
+                          fontSize: '12px',
+                          fontWeight: '700',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {pageNum}
+                      </button>
+                    ))}
+
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                      disabled={safePage >= totalPages}
+                      className="calendar-nav-btn"
+                      style={{ padding: '6px 12px', fontSize: '12px', fontWeight: '600', opacity: safePage >= totalPages ? 0.45 : 1, cursor: safePage >= totalPages ? 'not-allowed' : 'pointer' }}
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>

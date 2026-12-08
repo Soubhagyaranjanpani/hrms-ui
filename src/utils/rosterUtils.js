@@ -258,8 +258,74 @@ export const formatDateYMD = (d) => {
 
 export const parseDateYMD = (str) => {
   if (!str) return new Date();
-  const [y, m, d] = str.split('-').map(Number);
-  return new Date(y, m - 1, d);
+  const clean = String(str).split('T')[0].trim();
+  const parts = clean.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return new Date(str);
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+};
+
+export const isBackendBusinessFailure = (body) => {
+  if (!body || typeof body !== 'object') return false;
+  const s = String(body.statuss ?? body.status ?? '').trim().toUpperCase();
+  return s === 'FAILURE' || s === 'ERROR' || s === 'FAIL';
+};
+
+export const extractBackendErrorMessage = (errOrBody, fallback = 'Request failed') => {
+  if (!errOrBody) return fallback;
+  const dataMsg = errOrBody?.response?.data?.message || errOrBody?.response?.data?.error;
+  if (dataMsg) return String(dataMsg);
+  if (typeof errOrBody === 'object' && errOrBody.message) return String(errOrBody.message);
+  return fallback;
+};
+
+const parseTimeStrOnDate = (dateStr, timeStr) => {
+  if (!timeStr) return null;
+  const cleanTime = String(timeStr).trim();
+  if (cleanTime.includes('T')) {
+    const parsedIso = new Date(cleanTime);
+    if (!isNaN(parsedIso.getTime())) return parsedIso;
+  }
+  const timePart = cleanTime.split('.')[0];
+  const parts = timePart.split(':').map(n => parseInt(n, 10));
+  if (parts.length < 2 || isNaN(parts[0]) || isNaN(parts[1])) return null;
+  const base = parseDateYMD(dateStr || getTodayDateYMD());
+  base.setHours(parts[0], parts[1], isNaN(parts[2]) ? 0 : parts[2], 0);
+  return base;
+};
+
+export const computeElapsedDuration = (
+  checkInStr,
+  checkOutStr = null,
+  now = new Date(),
+  recordDateStr = getTodayDateYMD()
+) => {
+  if (!checkInStr) return null;
+  const start = parseTimeStrOnDate(recordDateStr, checkInStr);
+  if (!start || isNaN(start.getTime())) return null;
+
+  let end;
+  if (checkOutStr) {
+    end = parseTimeStrOnDate(recordDateStr, checkOutStr);
+    if (!end || isNaN(end.getTime())) return null;
+    if (end.getTime() < start.getTime()) {
+      end.setDate(end.getDate() + 1);
+    }
+  } else {
+    end = new Date(now);
+    if (start.getTime() > end.getTime() && (start.getTime() - end.getTime()) > 12 * 3600 * 1000) {
+      start.setDate(start.getDate() - 1);
+    }
+  }
+
+  const totalSeconds = Math.max(0, Math.floor((end.getTime() - start.getTime()) / 1000));
+  const hrs = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  return {
+    totalSeconds,
+    formatted: `${String(hrs).padStart(2, '0')}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`,
+    hoursFloat: Number((totalSeconds / 3600).toFixed(2))
+  };
 };
 
 export const getMondayOfDate = (date) => {
@@ -371,9 +437,9 @@ export const saveRosterAssignments = (assignments) => {
 
 // ─── SHIFT SYSTEM GLOBAL CONFIGURATION ──────────────────────────────────────
 export const DEFAULT_SHIFT_SYSTEM_SETTINGS = {
-  checkInBeforeMinutes: 5,        // Unlocked 5 mins before shift start (e.g. 05:55 AM for MS 06:00 AM)
-  enforceCheckOutAfterShift: true,// Block checkout before shift end time
-  checkOutGraceMinutes: 10,       // Grace window after shift end
+  checkInBeforeMinutes: 60,       // Mandatory rule: check-in opens 60 minutes before assigned shift start
+  enforceCheckOutAfterShift: false, // Checkout permitted anytime after check-in
+  checkOutGraceMinutes: 0,        // Grace window after shift end
   weeklyRotationIntervalDays: 7,  // 7 days per shift before rotating
   rotationSequence: ['MS', 'DS', 'NS'],
   keepGeneralShiftFixed: true,
@@ -450,8 +516,8 @@ export const generateWeeklyShiftRotation = ({
       if (status === 'APPROVED' && lv.startDate && lv.endDate) {
         const empId = lv.employee?.id || lv.employeeId;
         if (empId) {
-          const start = new Date(lv.startDate);
-          const end = new Date(lv.endDate);
+          const start = parseDateYMD(lv.startDate);
+          const end = parseDateYMD(lv.endDate);
           const cur = new Date(start);
           while (cur <= end) {
             leaveMap.set(`${empId}_${formatDateYMD(cur)}`, lv.reason || 'Approved Leave');
@@ -836,7 +902,7 @@ export const setCurrentUserShiftOverride = (shiftCode) => {
 };
 
 // ─── 6. STRICT TIMING RULE ENGINE ─────────────────────────────────────────────
-export const evaluateShiftTimingRules = (shift, referenceTime = new Date()) => {
+export const evaluateShiftTimingRules = (shift, referenceTime = new Date(), explicitSettings = null) => {
   if (!shift || !shift.startTime || shift.startTime === '--:--' || !shift.endTime || shift.endTime === '--:--') {
     return {
       canCheckIn: true,
@@ -855,8 +921,10 @@ export const evaluateShiftTimingRules = (shift, referenceTime = new Date()) => {
     };
   }
 
-  const sysSettings = getShiftSystemSettings();
-  const checkInBeforeMinutes = Number(sysSettings.checkInBeforeMinutes ?? 5);
+  const sysSettings = explicitSettings
+    ? { ...DEFAULT_SHIFT_SYSTEM_SETTINGS, ...explicitSettings }
+    : getShiftSystemSettings();
+  const checkInBeforeMinutes = Math.max(60, Number(sysSettings.checkInBeforeMinutes ?? 60));
 
   const shiftStartFormatted = format12Hour(shift.startTime);
   const shiftEndFormatted = format12Hour(shift.endTime);
@@ -913,24 +981,23 @@ export const evaluateShiftTimingRules = (shift, referenceTime = new Date()) => {
     checkInMessage = `Check-in opens ${checkInBeforeMinutes} minutes before shift at ${checkInWindowStartFormatted} (${formattedCheckInCountdown} remaining).`;
   }
 
-  const enforceCheckout = sysSettings.enforceCheckOutAfterShift !== false;
-  const canCheckOut = enforceCheckout ? (diffToShiftEnd <= 0) : true;
+  // Checkout is always allowed once checked in; status is evaluated on backend by working hours
+  const canCheckOut = true;
+  const isBeforeShiftEnd = diffToShiftEnd > 0;
   const checkOutRemainingSeconds = Math.max(0, Math.floor(diffToShiftEnd / 1000));
   const outHrs = Math.floor(checkOutRemainingSeconds / 3600);
   const outMins = Math.floor((checkOutRemainingSeconds % 3600) / 60);
   const outSecs = checkOutRemainingSeconds % 60;
   const formattedCheckOutCountdown = `${String(outHrs).padStart(2, '0')}h ${String(outMins).padStart(2, '0')}m ${String(outSecs).padStart(2, '0')}s`;
 
-  let checkOutMessage = '';
-  if (canCheckOut) {
-    checkOutMessage = `Shift completed at ${shiftEndFormatted}. Checkout unlocked (recommended within 10+ minutes).`;
-  } else {
-    checkOutMessage = `Checkout locked until shift end at ${shiftEndFormatted} (${formattedCheckOutCountdown} remaining). Early checkout restricted.`;
-  }
+  const checkOutMessage = isBeforeShiftEnd
+    ? `Shift ends at ${shiftEndFormatted}. Early checkout status will be calculated based on actual working hours.`
+    : `Shift completed at ${shiftEndFormatted}. Ready for check-out.`;
 
   return {
     canCheckIn,
     canCheckOut,
+    isBeforeShiftEnd,
     checkInBeforeMinutes,
     checkInMessage,
     checkOutMessage,
@@ -938,7 +1005,7 @@ export const evaluateShiftTimingRules = (shift, referenceTime = new Date()) => {
     shiftEndFormatted,
     checkInWindowStartFormatted,
     isCheckInOpen: canCheckIn,
-    isCheckOutOpen: canCheckOut,
+    isCheckOutOpen: true,
     checkInRemainingSeconds,
     checkOutRemainingSeconds,
     formattedCheckInCountdown,
@@ -946,19 +1013,39 @@ export const evaluateShiftTimingRules = (shift, referenceTime = new Date()) => {
   };
 };
 
-export const checkShiftCheckoutRule = (shift, referenceDate = new Date()) => {
-  const result = evaluateShiftTimingRules(shift, referenceDate);
+export const checkShiftCheckoutRule = (shift, referenceDate = new Date(), explicitSettings = null) => {
+  const result = evaluateShiftTimingRules(shift, referenceDate, explicitSettings);
   return {
-    allowed: result.canCheckOut,
+    allowed: true,
+    isBeforeShiftEnd: Boolean(result.isBeforeShiftEnd),
     remainingSeconds: result.checkOutRemainingSeconds,
     remainingMinutes: Math.ceil(result.checkOutRemainingSeconds / 60),
     formattedRemaining: result.formattedCheckOutCountdown,
     shiftStartFormatted: result.shiftStartFormatted,
     shiftEndFormatted: result.shiftEndFormatted,
     shiftEndTime: shift?.endTime || '--:--',
-    isShiftEnded: result.canCheckOut,
+    isShiftEnded: !result.isBeforeShiftEnd,
     message: result.checkOutMessage
   };
+};
+
+export const formatBackendStatusLabel = (status, checkIn = null, checkOut = null) => {
+  const s = String(status || '').toUpperCase().trim();
+  if (checkOut) {
+    if (s === 'PRESENT') return 'Present';
+    if (s === 'HALF_DAY') return 'Half Day';
+    if (s === 'ABSENT') return 'Absent';
+  }
+  if (s === 'HALF_DAY' && checkIn) return 'Half Day (Checked In)';
+  if (checkIn && !checkOut && s === 'PRESENT') return 'On Duty (Checked In)';
+  if (s === 'PRESENT') return 'Present';
+  if (s === 'HALF_DAY') return 'Half Day';
+  if (s === 'ABSENT') return 'Absent';
+  if (s === 'LEAVE') return 'Leave';
+  if (s === 'HOLIDAY') return 'Holiday';
+  if (s === 'WEEKEND') return 'Weekend';
+  if (s === 'PENDING' || s === 'NOT_CHECKED_IN' || !s) return 'Not Checked In';
+  return s;
 };
 
 // ─── 7. UNIFIED SHIFT ATTENDANCE CALCULATION & SYNC ENGINE ─────────────────────
@@ -1221,3 +1308,218 @@ export const getUnifiedTodayAttendance = (explicitUser = null) => {
     overtimeHours: 0
   };
 };
+
+export const getNormalizedUserRole = (explicitUser = null) => {
+  try {
+    let uData = {};
+    try {
+      uData = JSON.parse(localStorage.getItem('userData') || '{}') || {};
+    } catch {}
+
+    const raw =
+      explicitUser?.roleName ||
+      explicitUser?.role?.name ||
+      explicitUser?.role ||
+      localStorage.getItem('roleName') ||
+      localStorage.getItem('role') ||
+      localStorage.getItem('userRole') ||
+      uData?.roleName ||
+      uData?.role?.name ||
+      uData?.role;
+
+    const mapRaw = (val) => {
+      if (!val) return null;
+      let s = typeof val === 'object' ? (val.authority || val.name || val.roleName || val.role || '') : String(val);
+      if (s.toUpperCase().startsWith('ROLE_')) s = s.substring(5);
+      const up = s.toUpperCase().replace(/[\s_-]+/g, '');
+      if (up === 'ADMIN' || up === 'ADMINISTRATOR' || up === 'SUPERADMIN') return 'Admin';
+      if (up === 'HR' || up === 'HUMANRESOURCE' || up === 'HUMANRESOURCES' || up === 'HRMANAGER' || up === 'HROFFICER') return 'Hr';
+      if (up === 'MANAGER' || up === 'TEAMLEAD') return 'Manager';
+      if (up === 'EMPLOYEE') return 'Employee';
+      return null;
+    };
+
+    const mapped = mapRaw(raw);
+    if (mapped) return mapped;
+
+    const token = localStorage.getItem('jwtToken') || localStorage.getItem('token');
+    if (token && token.includes('.')) {
+      const payload = JSON.parse(atob(token.split('.')[1]));
+      const claim = payload.role || payload.roles || payload.roleName || payload.authorities || payload.auth;
+      const item = Array.isArray(claim) ? claim.find(Boolean) : claim;
+      const fromToken = mapRaw(item);
+      if (fromToken) return fromToken;
+    }
+  } catch {}
+  return 'Employee';
+};
+
+export const computeWorkingDaysStats = ({
+  dashboardRecords = [],
+  myRecords = [],
+  summaryData = null,
+  month, // 1-12
+  year,
+  todayYMD = getTodayDateYMD(),
+  joiningDate = null
+}) => {
+  const monthPrefix = `${year}-${String(month).padStart(2, '0')}-`;
+  const cleanDate = (d) => (d ? String(d).split('T')[0].trim() : '');
+  const cleanJoin = joiningDate ? cleanDate(joiningDate) : null;
+
+  const monthDash = (Array.isArray(dashboardRecords) ? dashboardRecords : []).filter((r) => {
+    const d = cleanDate(r?.date || r?.attendanceDate);
+    return d.startsWith(monthPrefix);
+  });
+
+  const monthMy = (Array.isArray(myRecords) ? myRecords : []).filter((r) => {
+    const d = cleanDate(r?.date || r?.attendanceDate);
+    return d.startsWith(monthPrefix);
+  });
+
+  let scheduledWorkingDays = null;
+  let elapsedWorkingDays = null;
+  let holidaysCount = null;
+  let weeklyOffsCount = null;
+
+  if (monthDash.length > 0) {
+    scheduledWorkingDays = 0;
+    elapsedWorkingDays = 0;
+    holidaysCount = 0;
+    weeklyOffsCount = 0;
+
+    monthDash.forEach((r) => {
+      const d = cleanDate(r?.date || r?.attendanceDate);
+      const st = String(r?.status || '').toUpperCase().trim();
+      const beforeJoin = Boolean(cleanJoin && d < cleanJoin);
+
+      if (st === 'HOLIDAY') {
+        holidaysCount++;
+        return;
+      }
+      if (st === 'WEEKEND') {
+        weeklyOffsCount++;
+        return;
+      }
+      if (!beforeJoin) {
+        scheduledWorkingDays++;
+        if (d <= todayYMD) {
+          elapsedWorkingDays++;
+        }
+      }
+    });
+  }
+
+  const presentDays = summaryData && summaryData.presentDays != null
+    ? Number(summaryData.presentDays)
+    : monthDash.filter((r) => String(r?.status || '').toUpperCase() === 'PRESENT').length;
+
+  const halfDays = summaryData && summaryData.halfDays != null
+    ? Number(summaryData.halfDays)
+    : monthDash.filter((r) => String(r?.status || '').toUpperCase() === 'HALF_DAY').length;
+
+  const leaveDays = summaryData && summaryData.leaveDays != null
+    ? Number(summaryData.leaveDays)
+    : monthDash.filter((r) => String(r?.status || '').toUpperCase() === 'LEAVE').length;
+
+  const absentDays = summaryData && summaryData.absentDays != null
+    ? Number(summaryData.absentDays)
+    : monthDash.filter((r) => {
+        const d = cleanDate(r?.date || r?.attendanceDate);
+        return d <= todayYMD && String(r?.status || '').toUpperCase() === 'ABSENT';
+      }).length;
+
+  const totalWorkingHours = summaryData && summaryData.totalWorkingHours != null
+    ? Number(summaryData.totalWorkingHours)
+    : Number(
+        monthMy.reduce((acc, r) => acc + (Number(r?.workingHours ?? r?.hours ?? 0) || 0), 0).toFixed(2)
+      );
+
+  const totalOvertimeHours = Number(
+    monthMy.reduce((acc, r) => acc + (Number(r?.overtimeHours ?? r?.overtime ?? 0) || 0), 0).toFixed(2)
+  );
+
+  const attendancePercentage =
+    elapsedWorkingDays !== null && elapsedWorkingDays > 0
+      ? Number((((presentDays + halfDays * 0.5) / elapsedWorkingDays) * 100).toFixed(1))
+      : null;
+
+  return {
+    scheduledWorkingDays,
+    elapsedWorkingDays,
+    presentDays,
+    halfDays,
+    absentDays,
+    leaveDays,
+    holidaysCount,
+    weeklyOffsCount,
+    totalWorkingHours,
+    totalOvertimeHours,
+    attendancePercentage
+  };
+};
+
+export const ATTENDANCE_CALENDAR_SCOPED_CSS = `
+  .attendance-root .calendar-day-future { background: #f8fafc; border-color: #e2e8f0; opacity: 0.72; }
+  .attendance-root .calendar-day-present { background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%); border-color: #6ee7b7; }
+  .attendance-root .calendar-day-present .calendar-day-indicator, .attendance-root .legend-color.present-color { background: #10b981; }
+  .attendance-root .calendar-day-absent { background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%); border-color: #fca5a5; }
+  .attendance-root .calendar-day-absent .calendar-day-indicator, .attendance-root .legend-color.absent-color { background: #ef4444; }
+  .attendance-root .calendar-day-halfday { background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%); border-color: #fcd34d; }
+  .attendance-root .calendar-day-halfday .calendar-day-indicator, .attendance-root .legend-color.halfday-color { background: #f59e0b; }
+  .attendance-root .calendar-day-leave { background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%); border-color: #93c5fd; }
+  .attendance-root .calendar-day-leave .calendar-day-indicator, .attendance-root .legend-color.leave-color { background: #3b82f6; }
+  .attendance-root .calendar-day-holiday { background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%); border-color: #c4b5fd; }
+  .attendance-root .calendar-day-holiday .calendar-day-indicator, .attendance-root .legend-color.holiday-color { background: #8b5cf6; }
+  .attendance-root .calendar-day-weekend { background: #e2e8f0; border-color: #94a3b8; }
+  .attendance-root .calendar-day-weekend .calendar-day-number { color: #334155; font-weight: 600; }
+  .attendance-root .calendar-day-weekend .calendar-day-indicator, .attendance-root .legend-color.weekend-color { background: #64748b; }
+  .attendance-root .attendance-calendar-toggle {
+    background: transparent;
+    border: none;
+    padding: 0;
+    margin: 0;
+    text-align: left;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    border-radius: 10px;
+    transition: opacity 0.2s ease;
+  }
+  .attendance-root .attendance-calendar-toggle:hover { opacity: 0.85; }
+  .attendance-root .attendance-calendar-chevron {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: #eef2ff;
+    color: #4f46e5;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease;
+  }
+  .attendance-root .attendance-calendar-chevron.is-open {
+    transform: rotate(180deg);
+    background: #e0e7ff;
+  }
+  .attendance-root .attendance-calendar-collapse {
+    max-height: 0;
+    opacity: 0;
+    overflow: hidden;
+    transform: translateY(-6px);
+    transition: max-height 0.38s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.26s ease, transform 0.26s ease;
+    pointer-events: none;
+  }
+  .attendance-root .attendance-calendar-collapse.is-open {
+    max-height: 1200px;
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+  .attendance-root .attendance-skeleton {
+    background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 50%, #f1f5f9 75%);
+    background-size: 200% 100%;
+    border-radius: 10px;
+  }
+`;

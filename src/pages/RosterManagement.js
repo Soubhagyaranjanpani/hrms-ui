@@ -2,12 +2,12 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import {
-  FaCalendarAlt, FaClock, FaUsers, FaExchangeAlt, FaPlus, FaFilter,
-  FaSearch, FaChevronLeft, FaChevronRight, FaCheck, FaTimes, FaDownload,
-  FaPrint, FaCopy, FaEdit, FaTrash, FaInfoCircle, FaSun, FaMoon, FaCoffee,
-  FaCheckCircle, FaExclamationTriangle, FaLayerGroup, FaBuilding, FaUserTie,
-  FaSyncAlt, FaUserPlus, FaLock, FaTable, FaSave, FaShareSquare, FaShieldAlt,
-  FaCog, FaUndo, FaFileExcel, FaGift, FaExternalLinkAlt
+  FaCalendarAlt, FaClock, FaPlus,
+  FaSearch, FaChevronLeft, FaChevronRight, FaTimes, FaDownload,
+  FaTrash,
+  FaLayerGroup, FaUserTie,
+  FaSyncAlt, FaSave, FaShieldAlt,
+  FaCog, FaUndo, FaGift, FaExternalLinkAlt
 } from 'react-icons/fa';
 import { BASE_URL, API_ENDPOINTS, STORAGE_KEYS } from '../config/api.config';
 import { toast, ToastContainer } from '../components/Toast';
@@ -28,8 +28,7 @@ import {
   format12Hour,
   getTodayDateYMD,
   formatDateYMD,
-  getDaysInMonth,
-  isLeapYear
+  getDaysInMonth
 } from '../utils/rosterUtils';
 
 const monthNames = [
@@ -96,8 +95,8 @@ export default function RosterManagement({ user }) {
 
   const currentRole = getNormalizedRole();
   const isHr = currentRole === 'Hr';
-  const isAdminOrHr = isHr;
-  const isManager = currentRole === 'Manager';
+  const isAdmin = currentRole === 'Admin';
+  const isAdminOrHr = isHr || isAdmin;
 
   // ── Navigation Tabs ───────────────────────────────────────────────────────
   // 'calendar': Monthly 28-31 Day Matrix with Sticky Headers
@@ -133,7 +132,7 @@ export default function RosterManagement({ user }) {
   const [holidays, setHolidays] = useState([]);
   const [approvedLeaves, setApprovedLeaves] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [apiSynced, setApiSynced] = useState(false);
+  const [, setApiSynced] = useState(false);
 
   // ── Shift Master & Assignments ────────────────────────────────────────────
   const [shifts, setShifts] = useState(() => getStoredShifts());
@@ -142,24 +141,19 @@ export default function RosterManagement({ user }) {
   const [attendanceMap, setAttendanceMap] = useState({});
   const [selectedEmpIds, setSelectedEmpIds] = useState([]);
 
+  // ── Calendar Pagination ───────────────────────────────────────────────────
+  const [calendarPage, setCalendarPage] = useState(1);
+  const [calendarPageSize, setCalendarPageSize] = useState(15);
+  const calendarTableRef = React.useRef(null);
+
   // ── Modals & Dialogs ──────────────────────────────────────────────────────
   const [rotationModal, setRotationModal] = useState(false);
   const [previewResult, setPreviewResult] = useState(null);
   const [cellDetailModal, setCellDetailModal] = useState({ show: false, employee: null, dateStr: '', shiftCode: '', note: '' });
   const [assignModal, setAssignModal] = useState(false);
-  const [showAddEmpModal, setShowAddEmpModal] = useState(false);
   const [showHolidayListModal, setShowHolidayListModal] = useState(false);
   const [holidaySearchQuery, setHolidaySearchQuery] = useState('');
   const [holidayFilterTab, setHolidayFilterTab] = useState('ALL');
-  const [newEmpForm, setNewEmpForm] = useState({
-    name: '',
-    code: '',
-    department: 'Operations',
-    designation: 'Team Member',
-    branch: 'Main HQ',
-    email: '',
-    defaultShift: 'GS'
-  });
   const [newShiftModal, setNewShiftModal] = useState(false);
   const [newShiftForm, setNewShiftForm] = useState({
     code: '',
@@ -244,6 +238,9 @@ export default function RosterManagement({ user }) {
         const polData = polRes.data?.response || polRes.data?.data || polRes.data;
         if (polData && polData.shiftStart) {
           setActivePolicy(polData);
+          if (polData.weeklyOffPolicy) {
+            setRotationForm(prev => ({ ...prev, weeklyOffPolicy: polData.weeklyOffPolicy }));
+          }
 
           // Dynamically synchronize General Shift (GS) with backend attendance policy
           const startStr = String(polData.shiftStart).substring(0, 5);
@@ -391,13 +388,6 @@ export default function RosterManagement({ user }) {
         console.warn('Primary employee endpoint failed, trying fallback dropdown:', err);
       }
 
-      // Always fetch employee dropdown to merge any records not returned in main pagination
-      try {
-        const dropRes = await axios.get(API_ENDPOINTS.EMPLOYEE_DROPDOWN, { headers: authHeaders });
-        const dropData = dropRes.data?.response || dropRes.data?.data || (Array.isArray(dropRes.data) ? dropRes.data : []);
-        addRawEmployees(dropData);
-      } catch {}
-
       // If still fewer than 20, also probe unpaginated /api/employees
       if (rawList.length < 20) {
         try {
@@ -447,22 +437,6 @@ export default function RosterManagement({ user }) {
           });
         }
 
-        // Merge any frontend-added custom employees
-        try {
-          const customStr = localStorage.getItem('hrms_roster_custom_employees');
-          if (customStr) {
-            const customList = JSON.parse(customStr);
-            if (Array.isArray(customList)) {
-              for (const ce of customList) {
-                if (ce && ce.id && !seenIds.has(String(ce.id))) {
-                  seenIds.add(String(ce.id));
-                  mapped.push(ce);
-                }
-              }
-            }
-          }
-        } catch {}
-
         mapped.sort((a, b) => {
           const codeA = parseInt(String(a.code || '').replace(/\D/g, ''), 10) || Number(a.id) || 0;
           const codeB = parseInt(String(b.code || '').replace(/\D/g, ''), 10) || Number(b.id) || 0;
@@ -474,70 +448,37 @@ export default function RosterManagement({ user }) {
         localStorage.setItem('hrms_cached_employees', JSON.stringify(mapped));
         localStorage.setItem('hrms_cached_all_employees', JSON.stringify(mapped));
 
-        // 6. Build Interconnected Attendance Map
+        // 6. Build Approved Client-Site Attendance Map strictly from backend PostgreSQL endpoint (no fake punch times)
         const attMap = {};
         try {
-          // Read On-Site & Client Verifications
-          const onSiteStored = JSON.parse(localStorage.getItem('hrms_onsite_attendance') || '[]');
-          const clientVerifs = JSON.parse(localStorage.getItem('hrms_client_verifications') || '[]');
-          
-          onSiteStored.forEach(r => {
-            if (r.date) {
-              const info = {
-                status: 'PRESENT',
-                onSite: true,
-                clientName: r.clientName || 'On-Site Client Visit',
-                checkIn: r.checkIn || '09:00:00',
-                checkOut: r.checkOut || '18:00:00',
-                hours: r.workingHours !== undefined ? Number(r.workingHours) : 9.0,
-                remarks: r.remarks || 'Approved by HR'
-              };
-              if (r.employeeId) attMap[`${r.employeeId}_${r.date}`] = info;
-              if (r.employee) attMap[`${r.employee.toLowerCase()}_${r.date}`] = info;
-            }
-          });
-
-          clientVerifs.forEach(v => {
-            if (v.status === 'APPROVED' || v.status === 'ON_SITE_APPROVED') {
-              const vDates = Array.isArray(v.dates) ? v.dates : (v.date ? [v.date] : []);
-              vDates.forEach(d => {
-                const info = {
-                  status: 'PRESENT',
-                  onSite: true,
-                  clientName: v.clientName || 'On-Site Client Visit',
-                  checkIn: '09:00:00',
-                  checkOut: '18:00:00',
-                  hours: 9.0,
-                  remarks: v.remarks || 'Approved by HR'
-                };
-                if (v.employeeId) attMap[`${v.employeeId}_${d}`] = info;
-                if (v.submittedBy) attMap[`${v.submittedBy.toLowerCase()}_${d}`] = info;
-              });
-            }
-          });
-
-          // Read Local Punches
-          for (let i = 0; i < localStorage.length; i++) {
-            const lKey = localStorage.key(i);
-            if (lKey && lKey.startsWith('hrms_today_punch_')) {
-              try {
-                const pData = JSON.parse(localStorage.getItem(lKey));
-                if (pData && pData.date) {
-                  const parts = lKey.split('_');
-                  const empIdent = parts.slice(4).join('_') || parts[3];
-                  attMap[`${empIdent}_${pData.date}`] = {
-                    status: pData.status || (pData.checkIn ? 'PRESENT' : 'PENDING'),
-                    checkIn: pData.checkIn,
-                    checkOut: pData.checkOut,
-                    hours: pData.hours || 0,
-                    onSite: pData.onSite || false
+          const verifRes = await axios.get(API_ENDPOINTS.CLIENT_VERIFICATION_ALL, { headers: authHeaders });
+          const verifRaw = verifRes.data?.response || verifRes.data?.data || verifRes.data || [];
+          if (Array.isArray(verifRaw)) {
+            verifRaw.forEach(v => {
+              const st = String(v?.status || '').toUpperCase();
+              if (st === 'APPROVED' || st === 'ON_SITE_APPROVED') {
+                const vDates = Array.isArray(v.dates) ? v.dates : (v.visitDate ? [v.visitDate] : (v.date ? [v.date] : []));
+                vDates.forEach(d => {
+                  const dateKey = String(d).split('T')[0];
+                  const info = {
+                    status: 'PRESENT',
+                    onSite: true,
+                    clientName: v.clientName || 'On-Site Client Visit',
+                    checkIn: null,
+                    checkOut: null,
+                    hours: null,
+                    remarks: v.remarks || 'Approved by HR'
                   };
-                }
-              } catch {}
-            }
+                  const empId = v.employee?.id || v.employeeId;
+                  if (empId) attMap[`${empId}_${dateKey}`] = info;
+                  if (v.submittedBy) attMap[`${String(v.submittedBy).toLowerCase()}_${dateKey}`] = info;
+                  if (v.employee?.email) attMap[`${String(v.employee.email).toLowerCase()}_${dateKey}`] = info;
+                });
+              }
+            });
           }
         } catch (e) {
-          console.warn('Attendance map build note:', e);
+          console.warn('Client verification fetch note:', e);
         }
 
         setAttendanceMap(attMap);
@@ -604,13 +545,20 @@ export default function RosterManagement({ user }) {
     return getDaysInMonth(selectedYear, selectedMonth);
   }, [selectedYear, selectedMonth]);
 
+  const effectiveWeeklyOffPolicy = rotationForm.weeklyOffPolicy || activePolicy?.weeklyOffPolicy || 'SAT_SUN';
+
   const monthCalendarDays = useMemo(() => {
     const days = [];
     for (let day = 1; day <= daysInSelectedMonth; day++) {
       const d = new Date(selectedYear, selectedMonth, day);
       const dateStr = formatDateYMD(d);
       const dayOfWeek = d.getDay(); // 0 = Sun, 6 = Sat
-      const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+      const isWeekend =
+        effectiveWeeklyOffPolicy === 'SUN_WORKING'
+          ? false
+          : effectiveWeeklyOffPolicy === 'SUN_ONLY'
+          ? dayOfWeek === 0
+          : (dayOfWeek === 0 || dayOfWeek === 6);
 
       days.push({
         dayNumber: day,
@@ -624,7 +572,7 @@ export default function RosterManagement({ user }) {
       });
     }
     return days;
-  }, [selectedYear, selectedMonth, daysInSelectedMonth, todayDateStr]);
+  }, [selectedYear, selectedMonth, daysInSelectedMonth, todayDateStr, effectiveWeeklyOffPolicy]);
 
   // ─────────────────────────────────────────────────────────────────────────
   // 3. FILTERED EMPLOYEES & REAL KPI COUNTERS
@@ -648,6 +596,29 @@ export default function RosterManagement({ user }) {
       return matchesSearch && matchesDept && matchesBranch && matchesShift;
     });
   }, [employees, searchEmployee, selectedDept, selectedBranch, selectedShiftFilter, employeeDefaultShifts]);
+
+  // Reset calendar page when filters change
+  useEffect(() => {
+    setCalendarPage(1);
+  }, [searchEmployee, selectedDept, selectedBranch, selectedShiftFilter, selectedMonth, selectedYear]);
+
+  const calendarTotalPages = Math.max(1, Math.ceil(filteredEmployees.length / calendarPageSize));
+  const paginatedCalendarEmployees = useMemo(() => {
+    const start = (calendarPage - 1) * calendarPageSize;
+    return filteredEmployees.slice(start, start + calendarPageSize);
+  }, [filteredEmployees, calendarPage, calendarPageSize]);
+
+  const scrollCalendarToTop = useCallback(() => {
+    if (typeof calendarTableRef.current?.scrollIntoView === 'function') {
+      calendarTableRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, []);
+
+  const goToCalendarPage = useCallback((page) => {
+    const next = Math.min(Math.max(1, page), calendarTotalPages);
+    setCalendarPage(next);
+    setTimeout(scrollCalendarToTop, 50);
+  }, [calendarTotalPages, scrollCalendarToTop]);
 
   // Real Dashboard KPI Counters
   const dashboardCounters = useMemo(() => {
@@ -1218,57 +1189,7 @@ export default function RosterManagement({ user }) {
     toast.success('Shift Created & Stored', `New shift "${createdShift.name}" (${createdShift.code}) saved to backend database.`);
   };
 
-  // Add new employee directly to Roster (Frontend Only)
-  const handleAddNewEmployeeToRoster = (e) => {
-    e.preventDefault();
-    if (!newEmpForm.name.trim()) {
-      toast.error('Validation Error', 'Please enter employee name.');
-      return;
-    }
-    const newId = Date.now();
-    const newEmp = {
-      id: newId,
-      name: newEmpForm.name.trim(),
-      code: newEmpForm.code.trim() || `EMP${String(newId).slice(-4)}`,
-      department: newEmpForm.department || 'Operations',
-      designation: newEmpForm.designation || 'Team Member',
-      branch: newEmpForm.branch || 'Main HQ',
-      email: newEmpForm.email.trim() || '',
-      joiningDate: todayDateStr
-    };
-
-    setEmployees(prev => [newEmp, ...prev]);
-    const chosenShift = newEmpForm.defaultShift || 'GS';
-    setEmployeeDefaultShifts(prev => ({ ...prev, [newId]: chosenShift }));
-
-    // Populate month roster for this employee with default shift
-    const newRoster = { ...rosterMap };
-    monthCalendarDays.forEach(day => {
-      const key = `${newId}_${day.dateStr}`;
-      newRoster[key] = day.isWeekend ? 'WO' : chosenShift;
-    });
-    setRosterMap(newRoster);
-    saveRosterAssignments(newRoster);
-
-    // Save to local custom employees storage
-    try {
-      const storedStr = localStorage.getItem('hrms_roster_custom_employees');
-      const stored = storedStr ? JSON.parse(storedStr) : [];
-      localStorage.setItem('hrms_roster_custom_employees', JSON.stringify([newEmp, ...stored]));
-    } catch {}
-
-    toast.success('Employee Added to Roster', `${newEmp.name} has been added with default shift ${chosenShift}.`);
-    setShowAddEmpModal(false);
-    setNewEmpForm({
-      name: '',
-      code: '',
-      department: 'Operations',
-      designation: 'Team Member',
-      branch: 'Main HQ',
-      email: '',
-      defaultShift: 'GS'
-    });
-  };
+  // Client-side employee addition removed: employees are sourced strictly from backend /api/employees
 
   // Export Roster to Comprehensive CSV Spreadsheet (Direct Client Download - No Backend Dependency)
   const handleExportCSV = () => {
@@ -1378,8 +1299,8 @@ export default function RosterManagement({ user }) {
     }
   };
 
-  // ── Access Denied for Admin or non-HR users ──
-  if (!isHr) {
+  // ── Access Denied for non-Admin/HR users ──
+  if (!isAdminOrHr) {
     return (
       <div style={{
         minHeight: '80vh',
@@ -1428,10 +1349,10 @@ export default function RosterManagement({ user }) {
             fontWeight: '700',
             marginBottom: '16px'
           }}>
-            Access by Only HR
+            Access by Admin &amp; HR Only
           </div>
           <p style={{ color: '#64748b', fontSize: '14px', lineHeight: 1.6, marginBottom: '24px' }}>
-            Roster Management features are restricted to <strong>HR only</strong>. Admin or other roles do not have permission to view or manage shift rosters.
+            Roster Management features are restricted to <strong>Admin and HR</strong>. Employees or other roles do not have permission to view or manage shift rosters.
           </p>
           <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
             <button
@@ -1466,173 +1387,189 @@ export default function RosterManagement({ user }) {
         )}
 
         {/* ── Page Header ── */}
-        <div className="attendance-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px', marginBottom: '18px' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <h1 style={{ fontFamily: "'Sora', sans-serif", fontWeight: 700, letterSpacing: '-0.02em', margin: 0, display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <FaCalendarAlt style={{ color: 'var(--accent-indigo, #6366f1)' }} />
-                Roster &amp; Shift Management System
-              </h1>
-              {apiSynced ? (
-                <span style={{ fontSize: '11px', fontWeight: '700', padding: '3px 10px', borderRadius: '12px', background: '#ecfdf5', color: '#059669', border: '1px solid #a7f3d0' }}>
-                  ● Connected to Employee API ({employees.length} Active Employees)
-                </span>
-              ) : (
-                <span style={{ fontSize: '11px', fontWeight: '700', padding: '3px 10px', borderRadius: '12px', background: '#f8fafc', color: '#64748b', border: '1px solid #e2e8f0' }}>
-                  ● Synced Staff ({employees.length})
-                </span>
-              )}
-            </div>
-            <p style={{ fontFamily: "'DM Sans', sans-serif", color: 'var(--text-muted)', margin: '4px 0 0 0' }}>
-              Multi-shift scheduling, deterministic weekly rotation (Morning → Day → Night), leave &amp; holiday exclusion, and attendance integration.
-            </p>
-          </div>
+        <div
+          className="attendance-header"
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '12px',
+            marginBottom: '16px'
+          }}
+        >
+          <h1
+            style={{
+              fontFamily: "'Sora', sans-serif",
+              fontWeight: 700,
+              letterSpacing: '-0.02em',
+              margin: 0,
+              fontSize: '20px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              color: '#0f172a'
+            }}
+          >
+            <FaCalendarAlt style={{ color: '#6366f1', flexShrink: 0 }} />
+            Roster &amp; Shift Management
+          </h1>
 
-          {/* Action Header Buttons */}
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          {/* Equal-width action buttons */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: isAdminOrHr ? 'repeat(4, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))',
+              gap: '8px',
+              flex: '1 1 420px',
+              maxWidth: isAdminOrHr ? '640px' : '320px',
+              minWidth: '280px'
+            }}
+          >
             <button
               onClick={fetchAllBackendData}
-              className="btn-outline-indigo"
-              style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 12px', fontSize: '12px' }}
               title="Resync live database records"
-            >
-              <FaSyncAlt size={11} className={loading ? 'fa-spin' : ''} />
-              Sync API
-            </button>
-
-            {/* Prominent Direct Download Button */}
-            <button
-              onClick={handleExportCSV}
-              className="btn-gradient"
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '8px',
-                padding: '8px 18px',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '9px 10px',
                 fontSize: '12px',
-                fontWeight: '700',
-                background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
-                color: '#fff',
-                cursor: 'pointer'
+                fontWeight: 600,
+                borderRadius: '8px',
+                border: '1px solid #c7d2fe',
+                background: '#fff',
+                color: '#4338ca',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap'
               }}
-              title="Download 30/31-day roster spreadsheet (Excel / CSV)"
             >
-              <FaDownload size={12} />
-              Download Roster (Excel / CSV)
+              <FaSyncAlt size={11} className={loading ? 'fa-spin' : ''} />
+              Sync
+            </button>
+
+            <button
+              onClick={handleExportCSV}
+              title="Download roster spreadsheet"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '9px 10px',
+                fontSize: '12px',
+                fontWeight: 700,
+                borderRadius: '8px',
+                border: 'none',
+                background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                color: '#fff',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                boxShadow: '0 2px 8px rgba(16, 185, 129, 0.25)'
+              }}
+            >
+              <FaDownload size={11} />
+              Download
             </button>
 
             {isAdminOrHr && (
               <>
                 <button
                   onClick={() => { setRotationModal(true); setPreviewResult(null); }}
-                  className="btn-gradient"
+                  title="Generate automatic weekly rotation"
                   style={{
                     display: 'flex',
                     alignItems: 'center',
+                    justifyContent: 'center',
                     gap: '6px',
-                    padding: '8px 16px',
+                    padding: '9px 10px',
                     fontSize: '12px',
-                    fontWeight: '700',
+                    fontWeight: 700,
+                    borderRadius: '8px',
+                    border: 'none',
                     background: 'linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%)',
-                    boxShadow: '0 4px 12px rgba(79, 70, 229, 0.35)',
-                    cursor: 'pointer'
+                    color: '#fff',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    boxShadow: '0 2px 8px rgba(79, 70, 229, 0.25)'
                   }}
-                  title="Open the Automatic Weekly Shift Rotation Engine modal"
                 >
-                  <FaClock size={12} />
-                  ⚡ Generate Automatic Roster
-                </button>
-
-                <button
-                  onClick={() => setShowAddEmpModal(true)}
-                  className="btn-outline-indigo"
-                  style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 14px', fontSize: '12px' }}
-                  title="Add an employee directly to the roster on frontend"
-                >
-                  <FaUserPlus size={12} />
-                  + Add Employee to Roster
+                  <FaClock size={11} />
+                  Auto Roster
                 </button>
 
                 <button
                   onClick={() => setAssignModal(true)}
-                  className="btn-outline-indigo"
-                  style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 14px', fontSize: '12px' }}
+                  title="Manual shift assignment"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    padding: '9px 10px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    borderRadius: '8px',
+                    border: '1px solid #c7d2fe',
+                    background: '#fff',
+                    color: '#4338ca',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
                 >
-                  <FaCalendarAlt size={12} />
-                  Manual Assignment
+                  <FaCalendarAlt size={11} />
+                  Assign
                 </button>
               </>
             )}
           </div>
         </div>
 
-        {/* ── Real Dynamic Summary KPI Cards (Section 2) ── */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '12px', marginBottom: '20px' }}>
-          <div className="stat-card" style={{ padding: '14px', borderLeft: '3px solid #6366f1' }}>
-            <div style={{ fontSize: '11px', color: '#64748b' }}>Total Employees</div>
-            <div style={{ fontSize: '24px', fontWeight: '800', color: '#1e293b' }}>{dashboardCounters.total}</div>
-            <div style={{ fontSize: '10px', color: '#059669', fontWeight: '600' }}>● Active Staff</div>
-          </div>
-
-          <div className="stat-card" style={{ padding: '14px', borderLeft: '3px solid #10b981' }}>
-            <div style={{ fontSize: '11px', color: '#64748b' }}>Assigned</div>
-            <div style={{ fontSize: '24px', fontWeight: '800', color: '#10b981' }}>{dashboardCounters.assigned}</div>
-            <div style={{ fontSize: '10px', color: '#64748b' }}>Duty Active</div>
-          </div>
-
-          <div className="stat-card" style={{ padding: '14px', borderLeft: '3px solid #3b82f6', cursor: 'pointer' }} onClick={() => setSelectedShiftFilter(selectedShiftFilter === 'GS' ? 'All' : 'GS')}>
-            <div style={{ fontSize: '11px', color: '#3b82f6' }}>General Shift (G)</div>
-            <div style={{ fontSize: '24px', fontWeight: '800', color: '#3b82f6' }}>{dashboardCounters.GS}</div>
-            <div style={{ fontSize: '10px', color: '#64748b' }}>09:00 – 18:00 (Fixed)</div>
-          </div>
-
-          <div className="stat-card" style={{ padding: '14px', borderLeft: '3px solid #10b981', cursor: 'pointer' }} onClick={() => setSelectedShiftFilter(selectedShiftFilter === 'MS' ? 'All' : 'MS')}>
-            <div style={{ fontSize: '11px', color: '#10b981' }}>Morning Shift (M)</div>
-            <div style={{ fontSize: '24px', fontWeight: '800', color: '#10b981' }}>{dashboardCounters.MS}</div>
-            <div style={{ fontSize: '10px', color: '#64748b' }}>06:00 – 14:00</div>
-          </div>
-
-          <div className="stat-card" style={{ padding: '14px', borderLeft: '3px solid #f59e0b', cursor: 'pointer' }} onClick={() => setSelectedShiftFilter(selectedShiftFilter === 'DS' ? 'All' : 'DS')}>
-            <div style={{ fontSize: '11px', color: '#f59e0b' }}>Day Shift (D)</div>
-            <div style={{ fontSize: '24px', fontWeight: '800', color: '#f59e0b' }}>{dashboardCounters.DS}</div>
-            <div style={{ fontSize: '10px', color: '#64748b' }}>14:00 – 22:00</div>
-          </div>
-
-          <div className="stat-card" style={{ padding: '14px', borderLeft: '3px solid #8b5cf6', cursor: 'pointer' }} onClick={() => setSelectedShiftFilter(selectedShiftFilter === 'NS' ? 'All' : 'NS')}>
-            <div style={{ fontSize: '11px', color: '#8b5cf6' }}>Night Shift (N)</div>
-            <div style={{ fontSize: '24px', fontWeight: '800', color: '#8b5cf6' }}>{dashboardCounters.NS}</div>
-            <div style={{ fontSize: '10px', color: '#64748b' }}>22:00 – 06:00 (Overnight)</div>
-          </div>
-
-          <div className="stat-card" style={{ padding: '14px', borderLeft: '3px solid #4f46e5' }}>
-            <div style={{ fontSize: '11px', color: '#4f46e5' }}>On Leave (L)</div>
-            <div style={{ fontSize: '24px', fontWeight: '800', color: '#4f46e5' }}>{dashboardCounters.onLeave}</div>
-            <div style={{ fontSize: '10px', color: '#64748b' }}>Approved Leaves</div>
-          </div>
-
-          <div
-            className="stat-card"
-            style={{
-              padding: '14px',
-              borderLeft: '3px solid #e11d48',
-              cursor: 'pointer',
-              background: '#ffffff',
-              transition: 'transform 0.15s ease, box-shadow 0.15s ease'
-            }}
-            onClick={() => setShowHolidayListModal(true)}
-            title="Click to view total holiday list"
-          >
-            <div style={{ fontSize: '11px', color: '#e11d48', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Holidays (H)</span>
-              <span style={{ fontSize: '9px', background: '#ffe4e6', color: '#e11d48', padding: '1px 5px', borderRadius: '4px', fontWeight: '700' }}>View ↗</span>
+        {/* ── Equal-height KPI Cards ── */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '10px', marginBottom: '20px' }}>
+          {[
+            { key: 'total', label: 'Total Employees', value: dashboardCounters.total, sub: 'Active Staff', color: '#6366f1', border: '#6366f1', click: null },
+            { key: 'assigned', label: 'Assigned', value: dashboardCounters.assigned, sub: 'Duty Active', color: '#10b981', border: '#10b981', click: null },
+            { key: 'GS', label: 'General Shift (G)', value: dashboardCounters.GS, sub: (() => { const s = shifts.find(sh => sh.code === 'GS'); return s?.startTime && s?.endTime ? `${s.startTime} – ${s.endTime}` : 'General'; })(), color: '#3b82f6', border: '#3b82f6', click: () => setSelectedShiftFilter(selectedShiftFilter === 'GS' ? 'All' : 'GS') },
+            { key: 'MS', label: 'Morning Shift (M)', value: dashboardCounters.MS, sub: (() => { const s = shifts.find(sh => sh.code === 'MS'); return s?.startTime && s?.endTime ? `${s.startTime} – ${s.endTime}` : 'Morning'; })(), color: '#10b981', border: '#10b981', click: () => setSelectedShiftFilter(selectedShiftFilter === 'MS' ? 'All' : 'MS') },
+            { key: 'DS', label: 'Day Shift (D)', value: dashboardCounters.DS, sub: (() => { const s = shifts.find(sh => sh.code === 'DS'); return s?.startTime && s?.endTime ? `${s.startTime} – ${s.endTime}` : 'Day'; })(), color: '#f59e0b', border: '#f59e0b', click: () => setSelectedShiftFilter(selectedShiftFilter === 'DS' ? 'All' : 'DS') },
+            { key: 'NS', label: 'Night Shift (N)', value: dashboardCounters.NS, sub: (() => { const s = shifts.find(sh => sh.code === 'NS'); return s?.startTime && s?.endTime ? `${s.startTime} – ${s.endTime}` : 'Night'; })(), color: '#8b5cf6', border: '#8b5cf6', click: () => setSelectedShiftFilter(selectedShiftFilter === 'NS' ? 'All' : 'NS') },
+            { key: 'leave', label: 'On Leave (L)', value: dashboardCounters.onLeave, sub: 'Approved Leaves', color: '#4f46e5', border: '#4f46e5', click: null },
+            { key: 'hol', label: 'Holidays (H)', value: dashboardCounters.holidays, sub: 'View full list ↗', color: '#e11d48', border: '#e11d48', click: () => setShowHolidayListModal(true) }
+          ].map(card => (
+            <div
+              key={card.key}
+              className="stat-card"
+              onClick={card.click || undefined}
+              title={card.key === 'hol' ? 'Click to view total holiday list' : undefined}
+              style={{
+                padding: '12px 10px',
+                borderLeft: `3px solid ${card.border}`,
+                background: '#ffffff',
+                borderRadius: '10px',
+                border: '1px solid #e2e8f0',
+                borderLeftWidth: 3,
+                borderLeftColor: card.border,
+                minHeight: '88px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                cursor: card.click ? 'pointer' : 'default',
+                boxSizing: 'border-box'
+              }}
+            >
+              <div style={{ fontSize: '10px', fontWeight: 600, color: card.color, lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {card.label}
+              </div>
+              <div style={{ fontSize: '22px', fontWeight: 800, color: card.color, lineHeight: 1.1, margin: '4px 0' }}>
+                {card.value}
+              </div>
+              <div style={{ fontSize: '9px', color: '#64748b', fontWeight: 600, lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {card.sub}
+              </div>
             </div>
-            <div style={{ fontSize: '24px', fontWeight: '800', color: '#e11d48' }}>{dashboardCounters.holidays}</div>
-            <div style={{ fontSize: '10px', color: '#e11d48', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '3px' }}>
-              <span>Click to view total list</span>
-              <span>↗</span>
-            </div>
-          </div>
+          ))}
         </div>
 
         {/* ── Navigation Tabs ── */}
@@ -1673,93 +1610,185 @@ export default function RosterManagement({ user }) {
           ))}
         </div>
 
-        {/* ── Filter Bar (Working on Live Backend Data) ── */}
-        <div className="card-modern" style={{ padding: '14px 18px', borderRadius: '12px', background: '#fff', border: '1px solid #e2e8f0', marginBottom: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: 1 }}>
-              {/* Search */}
-              <div style={{ position: 'relative', minWidth: '220px' }}>
-                <FaSearch size={12} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+        {/* ── Filter Bar ── */}
+        <div
+          className="card-modern"
+          style={{
+            padding: '12px 14px',
+            borderRadius: '12px',
+            background: '#fff',
+            border: '1px solid #e2e8f0',
+            marginBottom: '14px'
+          }}
+        >
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'minmax(180px, 1.4fr) repeat(3, minmax(110px, 1fr)) auto',
+              gap: '10px',
+              alignItems: 'end'
+            }}
+          >
+            {/* Search */}
+            <div>
+              <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Search</div>
+              <div style={{ position: 'relative' }}>
+                <FaSearch size={11} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
                 <input
                   type="text"
-                  placeholder="Search employee by name, code or department..."
+                  placeholder="Name, code, dept..."
                   value={searchEmployee}
                   onChange={(e) => setSearchEmployee(e.target.value)}
-                  style={{ width: '100%', padding: '7px 12px 7px 30px', fontSize: '12px', borderRadius: '8px', border: '1px solid #cbd5e1', outline: 'none' }}
+                  style={{
+                    width: '100%',
+                    padding: '8px 10px 8px 30px',
+                    fontSize: '12px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    outline: 'none',
+                    boxSizing: 'border-box'
+                  }}
                 />
-              </div>
-
-              {/* Branch Filter */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ fontSize: '11px', color: '#64748b' }}>Branch:</span>
-                <select
-                  value={selectedBranch}
-                  onChange={(e) => setSelectedBranch(e.target.value)}
-                  style={{ padding: '6px 10px', fontSize: '12px', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff' }}
-                >
-                  {branchList.map(b => <option key={b} value={b}>{b}</option>)}
-                </select>
-              </div>
-
-              {/* Department Filter */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ fontSize: '11px', color: '#64748b' }}>Dept:</span>
-                <select
-                  value={selectedDept}
-                  onChange={(e) => setSelectedDept(e.target.value)}
-                  style={{ padding: '6px 10px', fontSize: '12px', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff' }}
-                >
-                  {departmentList.map(d => <option key={d} value={d}>{d}</option>)}
-                </select>
-              </div>
-
-              {/* Shift Filter */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ fontSize: '11px', color: '#64748b' }}>Shift:</span>
-                <select
-                  value={selectedShiftFilter}
-                  onChange={(e) => setSelectedShiftFilter(e.target.value)}
-                  style={{ padding: '6px 10px', fontSize: '12px', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff', fontWeight: '600' }}
-                >
-                  <option value="All">All Shifts</option>
-                  <option value="GS">General Shift (G)</option>
-                  <option value="MS">Morning Shift (M)</option>
-                  <option value="DS">Day Shift (D)</option>
-                  <option value="NS">Night Shift (N)</option>
-                  <option value="UNASSIGNED">Unassigned</option>
-                </select>
               </div>
             </div>
 
-            {/* Month & Year Navigator */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <button onClick={prevMonth} className="btn-outline-indigo" style={{ padding: '5px 9px', borderRadius: '6px' }} title="Previous Month">
-                <FaChevronLeft size={10} />
-              </button>
-
+            {/* Branch */}
+            <div>
+              <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Branch</div>
               <select
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(Number(e.target.value))}
-                style={{ padding: '6px 10px', fontSize: '12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontWeight: '700', background: '#fff' }}
+                value={selectedBranch}
+                onChange={(e) => setSelectedBranch(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '8px 10px',
+                  fontSize: '12px',
+                  borderRadius: '8px',
+                  border: '1px solid #cbd5e1',
+                  background: '#fff',
+                  boxSizing: 'border-box'
+                }}
               >
-                {monthNames.map((m, idx) => (
-                  <option key={m} value={idx}>{m}</option>
-                ))}
+                {branchList.map(b => <option key={b} value={b}>{b}</option>)}
               </select>
+            </div>
 
+            {/* Department */}
+            <div>
+              <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Dept</div>
               <select
-                value={selectedYear}
-                onChange={(e) => setSelectedYear(Number(e.target.value))}
-                style={{ padding: '6px 10px', fontSize: '12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontWeight: '700', background: '#fff' }}
+                value={selectedDept}
+                onChange={(e) => setSelectedDept(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '8px 10px',
+                  fontSize: '12px',
+                  borderRadius: '8px',
+                  border: '1px solid #cbd5e1',
+                  background: '#fff',
+                  boxSizing: 'border-box'
+                }}
               >
-                {[2025, 2026, 2027, 2028].map(y => (
-                  <option key={y} value={y}>{y} {isLeapYear(y) ? '(Leap Year)' : ''}</option>
-                ))}
+                {departmentList.map(d => <option key={d} value={d}>{d}</option>)}
               </select>
+            </div>
 
-              <button onClick={nextMonth} className="btn-outline-indigo" style={{ padding: '5px 9px', borderRadius: '6px' }} title="Next Month">
-                <FaChevronRight size={10} />
-              </button>
+            {/* Shift */}
+            <div>
+              <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Shift</div>
+              <select
+                value={selectedShiftFilter}
+                onChange={(e) => setSelectedShiftFilter(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '8px 10px',
+                  fontSize: '12px',
+                  borderRadius: '8px',
+                  border: '1px solid #cbd5e1',
+                  background: '#fff',
+                  fontWeight: 600,
+                  boxSizing: 'border-box'
+                }}
+              >
+                <option value="All">All Shifts</option>
+                <option value="GS">General (G)</option>
+                <option value="MS">Morning (M)</option>
+                <option value="DS">Day (D)</option>
+                <option value="NS">Night (N)</option>
+                <option value="UNASSIGNED">Unassigned</option>
+              </select>
+            </div>
+
+            {/* Month & Year */}
+            <div>
+              <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Period</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <button
+                  onClick={prevMonth}
+                  title="Previous Month"
+                  style={{
+                    padding: '7px 9px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    background: '#fff',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    color: '#475569'
+                  }}
+                >
+                  <FaChevronLeft size={10} />
+                </button>
+                <select
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                  style={{
+                    padding: '7px 8px',
+                    fontSize: '12px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    fontWeight: 700,
+                    background: '#fff',
+                    minWidth: '100px'
+                  }}
+                >
+                  {monthNames.map((m, idx) => (
+                    <option key={m} value={idx}>{m}</option>
+                  ))}
+                </select>
+                <select
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(Number(e.target.value))}
+                  style={{
+                    padding: '7px 8px',
+                    fontSize: '12px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    fontWeight: 700,
+                    background: '#fff',
+                    minWidth: '72px'
+                  }}
+                >
+                  {[2025, 2026, 2027, 2028].map(y => (
+                    <option key={y} value={y}>{y}</option>
+                  ))}
+                </select>
+                <button
+                  onClick={nextMonth}
+                  title="Next Month"
+                  style={{
+                    padding: '7px 9px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    background: '#fff',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    color: '#475569'
+                  }}
+                >
+                  <FaChevronRight size={10} />
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1769,53 +1798,135 @@ export default function RosterManagement({ user }) {
         ═══════════════════════════════════════════════════════════════════ */}
         {activeTab === 'calendar' && (
           <div>
-            {/* Shift Legend */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px', fontSize: '11px', color: '#475569' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+            {/* Shift Legend — equal chips */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '10px',
+                marginBottom: '12px'
+              }}
+            >
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(132px, 1fr))',
+                  gap: '8px',
+                  flex: '1 1 auto',
+                  maxWidth: '100%'
+                }}
+              >
                 {shifts.filter(s => s.code !== 'WO' && s.code !== 'HL' && s.code !== 'LV').map(s => {
                   const sTime = s.startTime ? String(s.startTime).substring(0, 5) : '';
                   const eTime = s.endTime ? String(s.endTime).substring(0, 5) : '';
-                  const timeStr = sTime && eTime ? ` (${sTime} - ${eTime})` : '';
+                  const timeStr = sTime && eTime ? `${sTime}–${eTime}` : '';
                   const label = (s.name || s.code).replace(/ Shift$/i, '');
                   return (
-                    <span key={s.id || s.code} style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                      <span style={{ width: 10, height: 10, borderRadius: 2, background: s.color || '#3b82f6' }}></span>
-                      <strong>{s.shortCode || s.code}</strong> — {label}{timeStr}
-                    </span>
+                    <div
+                      key={s.id || s.code}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        padding: '6px 10px',
+                        borderRadius: '8px',
+                        background: s.bgColor || '#f8fafc',
+                        border: `1px solid ${s.borderColor || '#e2e8f0'}`,
+                        minHeight: '36px'
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 22,
+                          height: 22,
+                          borderRadius: 5,
+                          background: s.color || '#3b82f6',
+                          color: '#fff',
+                          fontSize: '9px',
+                          fontWeight: 800,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0
+                        }}
+                      >
+                        {s.shortCode || s.code}
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '11px', fontWeight: 700, color: '#1e293b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</div>
+                        {timeStr && <div style={{ fontSize: '9px', color: '#64748b' }}>{timeStr}</div>}
+                      </div>
+                    </div>
                   );
                 })}
-                <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <span style={{ width: 10, height: 10, borderRadius: 2, background: '#059669', color: '#fff', fontSize: '8px', fontWeight: '800', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>CS</span>
-                  <strong>CS</strong> — Client Site
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <span style={{ width: 10, height: 10, borderRadius: 2, background: '#d97706', color: '#fff', fontSize: '8px', fontWeight: '800', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>½</span>
-                  <strong>½</strong> — Half Day
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <span style={{ width: 10, height: 10, borderRadius: 2, background: '#64748b' }}></span>
-                  <strong>OFF</strong> — Weekly Off
-                </span>
-                <span
-                  style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}
-                  onClick={() => setShowHolidayListModal(true)}
-                  title="Click to view total holiday list"
-                >
-                  <span style={{ width: 10, height: 10, borderRadius: 2, background: '#e11d48' }}></span>
-                  <strong style={{ color: '#e11d48' }}>H</strong> — Holiday <span style={{ fontSize: '9px', color: '#e11d48' }}>↗</span>
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <span style={{ width: 10, height: 10, borderRadius: 2, background: '#4f46e5' }}></span>
-                  <strong>L</strong> — Leave
-                </span>
+
+                {[
+                  { code: 'CS', label: 'Client Site', color: '#059669', bg: '#ecfdf5', border: '#a7f3d0' },
+                  { code: '½', label: 'Half Day', color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
+                  { code: 'OFF', label: 'Weekly Off', color: '#64748b', bg: '#f1f5f9', border: '#e2e8f0' },
+                  { code: 'H', label: 'Holiday', color: '#e11d48', bg: '#ffe4e6', border: '#fecdd3', click: () => setShowHolidayListModal(true) },
+                  { code: 'L', label: 'Leave', color: '#4f46e5', bg: '#eef2ff', border: '#c7d2fe' }
+                ].map(item => (
+                  <div
+                    key={item.code}
+                    onClick={item.click || undefined}
+                    title={item.code === 'H' ? 'View holiday list' : undefined}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      background: item.bg,
+                      border: `1px solid ${item.border}`,
+                      minHeight: '36px',
+                      cursor: item.click ? 'pointer' : 'default'
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 22,
+                        height: 22,
+                        borderRadius: 5,
+                        background: item.color,
+                        color: '#fff',
+                        fontSize: '9px',
+                        fontWeight: 800,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0
+                      }}
+                    >
+                      {item.code}
+                    </span>
+                    <div style={{ fontSize: '11px', fontWeight: 700, color: '#1e293b' }}>{item.label}</div>
+                  </div>
+                ))}
               </div>
-              <span style={{ color: '#64748b' }}>
-                Showing <strong>{filteredEmployees.length}</strong> of {employees.length} employees • Click any cell to inspect/edit details
-              </span>
+
+              <div style={{ fontSize: '11px', color: '#64748b', whiteSpace: 'nowrap', fontWeight: 600 }}>
+                {paginatedCalendarEmployees.length}/{filteredEmployees.length} · p.{calendarPage}/{calendarTotalPages}
+              </div>
             </div>
 
             {/* Matrix Calendar Table with Sticky Left Column & Sticky Header */}
-            <div className="card-modern" style={{ overflow: 'auto', maxHeight: '80vh', borderRadius: '14px', border: '1px solid #e2e8f0', background: '#fff', position: 'relative' }}>
+            <div
+              ref={calendarTableRef}
+              className="card-modern"
+              style={{
+                overflow: 'auto',
+                maxHeight: '70vh',
+                borderRadius: '14px',
+                border: '1px solid #e2e8f0',
+                background: '#fff',
+                position: 'relative',
+                scrollbarWidth: 'thin',
+                scrollbarColor: '#94a3b8 #f1f5f9'
+              }}
+            >
               <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '11px', textAlign: 'center' }}>
                 <thead>
                   <tr style={{ position: 'sticky', top: 0, zIndex: 10, background: '#f8fafc' }}>
@@ -1836,7 +1947,7 @@ export default function RosterManagement({ user }) {
                         color: '#1e293b'
                       }}
                     >
-                      Employee Details ({filteredEmployees.length})
+                      Employee Details ({paginatedCalendarEmployees.length}/{filteredEmployees.length})
                     </th>
 
                     {/* Dynamic Days of the Month (28 to 31) */}
@@ -1860,14 +1971,14 @@ export default function RosterManagement({ user }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredEmployees.length === 0 ? (
+                  {paginatedCalendarEmployees.length === 0 ? (
                     <tr>
                       <td colSpan={daysInSelectedMonth + 1} style={{ padding: '40px', textAlign: 'center', color: '#94a3b8' }}>
                         No employees found matching filter criteria.
                       </td>
                     </tr>
                   ) : (
-                    filteredEmployees.map((emp, empIdx) => {
+                    paginatedCalendarEmployees.map((emp, empIdx) => {
                       const defaultShiftCode = employeeDefaultShifts[emp.id] || 'GS';
 
                       return (
@@ -1955,7 +2066,7 @@ export default function RosterManagement({ user }) {
                                   background: day.isToday ? '#faf5ff' : day.isWeekend ? '#fbfcfe' : 'transparent',
                                   cursor: 'pointer'
                                 }}
-                                title={`${emp.name} - ${day.dateStr}: ${shiftObj.name}${att ? ` (Punch: ${att.checkIn || '--:--'} - ${att.checkOut || '--:--'}, ${att.hours || 0} hrs)` : ''}`}
+                                title={`${emp.name} - ${day.dateStr}: ${shiftObj.name}${att ? (att.checkIn ? ` (Punch: ${att.checkIn} - ${att.checkOut || '--:--'}, ${att.hours ?? 0} hrs)` : ` (Client Site Approved${att.clientName ? `: ${att.clientName}` : ''})`) : ''}`}
                               >
                                 <div style={{ position: 'relative', display: 'inline-block' }}>
                                   <span
@@ -2000,6 +2111,169 @@ export default function RosterManagement({ user }) {
                 </tbody>
               </table>
             </div>
+
+            {/* Calendar Pagination Controls */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '12px',
+                marginTop: '14px',
+                padding: '12px 16px',
+                borderRadius: '12px',
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '12px', color: '#475569' }}>
+                <span>
+                  Page <strong>{calendarPage}</strong> of <strong>{calendarTotalPages}</strong>
+                  {' · '}
+                  <strong>{filteredEmployees.length}</strong> employees
+                </span>
+                <select
+                  value={calendarPageSize}
+                  onChange={(e) => {
+                    setCalendarPageSize(Number(e.target.value));
+                    setCalendarPage(1);
+                    setTimeout(scrollCalendarToTop, 50);
+                  }}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '12px',
+                    background: '#fff',
+                    fontWeight: 600
+                  }}
+                >
+                  {[10, 15, 25, 50, 100].map(n => (
+                    <option key={n} value={n}>{n} / page</option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <button
+                  type="button"
+                  disabled={calendarPage <= 1}
+                  onClick={() => goToCalendarPage(1)}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    background: calendarPage <= 1 ? '#f1f5f9' : '#fff',
+                    color: calendarPage <= 1 ? '#94a3b8' : '#334155',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: calendarPage <= 1 ? 'not-allowed' : 'pointer'
+                  }}
+                >
+                  First
+                </button>
+                <button
+                  type="button"
+                  disabled={calendarPage <= 1}
+                  onClick={() => goToCalendarPage(calendarPage - 1)}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    background: calendarPage <= 1 ? '#f1f5f9' : '#fff',
+                    color: calendarPage <= 1 ? '#94a3b8' : '#334155',
+                    fontSize: '12px',
+                    cursor: calendarPage <= 1 ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px'
+                  }}
+                >
+                  <FaChevronLeft size={10} /> Prev
+                </button>
+
+                {Array.from({ length: calendarTotalPages }, (_, i) => i + 1)
+                  .filter(p => {
+                    if (calendarTotalPages <= 7) return true;
+                    if (p === 1 || p === calendarTotalPages) return true;
+                    if (Math.abs(p - calendarPage) <= 1) return true;
+                    return false;
+                  })
+                  .reduce((acc, p, idx, arr) => {
+                    if (idx > 0 && p - arr[idx - 1] > 1) acc.push('ellipsis-' + p);
+                    acc.push(p);
+                    return acc;
+                  }, [])
+                  .map(item => {
+                    if (typeof item === 'string') {
+                      return (
+                        <span key={item} style={{ padding: '0 4px', color: '#94a3b8', fontSize: '12px' }}>…</span>
+                      );
+                    }
+                    const p = item;
+                    const active = p === calendarPage;
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => goToCalendarPage(p)}
+                        style={{
+                          minWidth: '32px',
+                          height: '32px',
+                          padding: '0 8px',
+                          borderRadius: '8px',
+                          border: active ? '1px solid #6366f1' : '1px solid #cbd5e1',
+                          background: active ? '#eef2ff' : '#fff',
+                          color: active ? '#4338ca' : '#334155',
+                          fontSize: '12px',
+                          fontWeight: active ? 800 : 600,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {p}
+                      </button>
+                    );
+                  })}
+
+                <button
+                  type="button"
+                  disabled={calendarPage >= calendarTotalPages}
+                  onClick={() => goToCalendarPage(calendarPage + 1)}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    background: calendarPage >= calendarTotalPages ? '#f1f5f9' : '#fff',
+                    color: calendarPage >= calendarTotalPages ? '#94a3b8' : '#334155',
+                    fontSize: '12px',
+                    cursor: calendarPage >= calendarTotalPages ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px'
+                  }}
+                >
+                  Next <FaChevronRight size={10} />
+                </button>
+                <button
+                  type="button"
+                  disabled={calendarPage >= calendarTotalPages}
+                  onClick={() => goToCalendarPage(calendarTotalPages)}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    background: calendarPage >= calendarTotalPages ? '#f1f5f9' : '#fff',
+                    color: calendarPage >= calendarTotalPages ? '#94a3b8' : '#334155',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: calendarPage >= calendarTotalPages ? 'not-allowed' : 'pointer'
+                  }}
+                >
+                  Last
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
@@ -2008,38 +2282,87 @@ export default function RosterManagement({ user }) {
         ═══════════════════════════════════════════════════════════════════ */}
         {activeTab === 'mapping' && (
           <div>
-            {/* Batch Action Bar */}
+            {/* Batch Action Bar — polished design */}
             {selectedEmpIds.length > 0 && isAdminOrHr && (
-              <div style={{ marginBottom: '14px', padding: '10px 16px', borderRadius: '10px', background: '#f5f3ff', border: '1px solid #ddd6fe', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                <span style={{ fontSize: '12px', fontWeight: '700', color: '#6366f1' }}>
-                  {selectedEmpIds.length} employee(s) selected:
-                </span>
-                {shifts.filter(s => s.code !== 'WO' && s.code !== 'HL' && s.code !== 'LV').map(s => {
-                  const sTime = s.startTime ? String(s.startTime).substring(0, 5) : '';
-                  const eTime = s.endTime ? String(s.endTime).substring(0, 5) : '';
-                  const timeStr = sTime && eTime ? ` (${sTime} - ${eTime})` : '';
-                  return (
-                    <button
-                      key={s.code}
-                      onClick={() => handleBatchAssign(s.code)}
-                      style={{
-                        padding: '5px 12px',
-                        borderRadius: '6px',
-                        border: `1px solid ${s.color || '#3b82f6'}`,
-                        background: s.bgColor || '#eff6ff',
-                        color: s.color || '#2563eb',
-                        fontSize: '11px',
-                        fontWeight: '700',
-                        cursor: 'pointer'
-                      }}
-                    >
-                      Set to {s.name}{timeStr}
-                    </button>
-                  );
-                })}
-                <button onClick={() => setSelectedEmpIds([])} style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', color: '#64748b', fontSize: '11px', cursor: 'pointer' }}>
-                  Clear Selection
-                </button>
+              <div
+                style={{
+                  marginBottom: '14px',
+                  padding: '12px 16px',
+                  borderRadius: '12px',
+                  background: 'linear-gradient(135deg, #f5f3ff 0%, #eef2ff 100%)',
+                  border: '1px solid #c7d2fe',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '12px',
+                  boxShadow: '0 2px 8px rgba(99, 102, 241, 0.08)'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      minWidth: '28px',
+                      height: '28px',
+                      borderRadius: '999px',
+                      background: '#6366f1',
+                      color: '#fff',
+                      fontSize: '12px',
+                      fontWeight: 800
+                    }}
+                  >
+                    {selectedEmpIds.length}
+                  </span>
+                  <span style={{ fontSize: '13px', fontWeight: 700, color: '#4338ca' }}>
+                    employee{selectedEmpIds.length > 1 ? 's' : ''} selected
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  {shifts.filter(s => s.code !== 'WO' && s.code !== 'HL' && s.code !== 'LV').map(s => {
+                    const sTime = s.startTime ? String(s.startTime).substring(0, 5) : '';
+                    const eTime = s.endTime ? String(s.endTime).substring(0, 5) : '';
+                    const timeStr = sTime && eTime ? ` (${sTime}–${eTime})` : '';
+                    return (
+                      <button
+                        key={s.code}
+                        onClick={() => handleBatchAssign(s.code)}
+                        style={{
+                          padding: '7px 14px',
+                          borderRadius: '8px',
+                          border: `1.5px solid ${s.color || '#3b82f6'}`,
+                          background: s.bgColor || '#eff6ff',
+                          color: s.color || '#2563eb',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          transition: 'transform 0.1s ease, box-shadow 0.1s ease'
+                        }}
+                        onMouseEnter={(e) => { e.currentTarget.style.transform = 'translateY(-1px)'; e.currentTarget.style.boxShadow = '0 4px 10px rgba(0,0,0,0.08)'; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = 'none'; }}
+                      >
+                        Set {s.shortCode || s.code}{timeStr}
+                      </button>
+                    );
+                  })}
+                  <button
+                    onClick={() => setSelectedEmpIds([])}
+                    style={{
+                      padding: '7px 12px',
+                      borderRadius: '8px',
+                      border: '1px solid #cbd5e1',
+                      background: '#fff',
+                      color: '#64748b',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
               </div>
             )}
 
@@ -2646,142 +2969,7 @@ export default function RosterManagement({ user }) {
           </div>
         )}
 
-        {/* ═══════════════════════════════════════════════════════════════════
-            MODAL: ADD EMPLOYEE TO ROSTER (FRONTEND ONLY)
-        ═══════════════════════════════════════════════════════════════════ */}
-        {showAddEmpModal && (
-          <div className="emp-modal-overlay" style={{ background: 'rgba(15, 23, 42, 0.45)', backdropFilter: 'blur(3px)' }}>
-            <div className="card-modern" style={{ width: '480px', maxWidth: '92vw', padding: '24px', borderRadius: '16px', background: '#fff' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                <div>
-                  <h3 style={{ fontSize: '16px', fontWeight: '800', margin: 0, color: '#1e293b' }}>
-                    + Add Employee to Roster
-                  </h3>
-                  <p style={{ fontSize: '11px', color: '#64748b', margin: '2px 0 0 0' }}>
-                    Include employee directly into the shift rotation &amp; calendar
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowAddEmpModal(false)}
-                  style={{ border: 'none', background: '#f1f5f9', borderRadius: '8px', padding: '6px', cursor: 'pointer' }}
-                >
-                  <FaTimes size={12} color="#64748b" />
-                </button>
-              </div>
-
-              <form onSubmit={handleAddNewEmployeeToRoster}>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
-                  <div>
-                    <label style={{ fontSize: '11px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Full Name *</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. John Doe"
-                      value={newEmpForm.name}
-                      onChange={(e) => setNewEmpForm({ ...newEmpForm, name: e.target.value })}
-                      style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12px' }}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '11px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Employee Code</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. EMP101"
-                      value={newEmpForm.code}
-                      onChange={(e) => setNewEmpForm({ ...newEmpForm, code: e.target.value.toUpperCase() })}
-                      style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12px', fontWeight: '600' }}
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
-                  <div>
-                    <label style={{ fontSize: '11px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Department</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Operations"
-                      value={newEmpForm.department}
-                      onChange={(e) => setNewEmpForm({ ...newEmpForm, department: e.target.value })}
-                      style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12px' }}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '11px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Designation</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Executive"
-                      value={newEmpForm.designation}
-                      onChange={(e) => setNewEmpForm({ ...newEmpForm, designation: e.target.value })}
-                      style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12px' }}
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
-                  <div>
-                    <label style={{ fontSize: '11px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Branch</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Main HQ"
-                      value={newEmpForm.branch}
-                      onChange={(e) => setNewEmpForm({ ...newEmpForm, branch: e.target.value })}
-                      style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12px' }}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '11px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Email</label>
-                    <input
-                      type="email"
-                      placeholder="e.g. john@company.com"
-                      value={newEmpForm.email}
-                      onChange={(e) => setNewEmpForm({ ...newEmpForm, email: e.target.value })}
-                      style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12px' }}
-                    />
-                  </div>
-                </div>
-
-                <div style={{ marginBottom: '18px' }}>
-                  <label style={{ fontSize: '11px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Default Shift *</label>
-                  <select
-                    value={newEmpForm.defaultShift}
-                    onChange={(e) => setNewEmpForm({ ...newEmpForm, defaultShift: e.target.value })}
-                    style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12px', fontWeight: '700', background: '#fff' }}
-                  >
-                    {shifts.filter(s => s.code !== 'WO' && s.code !== 'HL' && s.code !== 'LV').map(s => {
-                      const sTime = s.startTime ? String(s.startTime).substring(0, 5) : '';
-                      const eTime = s.endTime ? String(s.endTime).substring(0, 5) : '';
-                      const timeStr = sTime && eTime ? `: ${sTime} - ${eTime}` : '';
-                      return (
-                        <option key={s.code} value={s.code}>
-                          {s.name} ({s.code}{timeStr})
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                  <button
-                    type="button"
-                    onClick={() => setShowAddEmpModal(false)}
-                    className="btn-outline-indigo"
-                    style={{ padding: '8px 16px', fontSize: '12px' }}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn-gradient"
-                    style={{ padding: '8px 20px', fontSize: '12px', fontWeight: '700' }}
-                  >
-                    Add to Roster
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
+        {/* Client-side manual employee creation modal removed — staff are loaded strictly from backend /api/employees */}
 
         {/* ═══════════════════════════════════════════════════════════════════
             MODAL: MANUAL SHIFT ASSIGNMENT

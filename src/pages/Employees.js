@@ -452,13 +452,6 @@ const resetExperienceForm = () => {
         }
       }
 
-      // Merge employee dropdown records if any were omitted
-      try {
-        const dropRes = await axios.get(API_ENDPOINTS.EMPLOYEE_DROPDOWN, axiosConfig);
-        const dropData = dropRes.data?.response || dropRes.data?.data || (Array.isArray(dropRes.data) ? dropRes.data : []);
-        addRawEmployees(dropData);
-      } catch {}
-
       const cleaned = rawList.map(emp => ({
         ...emp,
         name: cleanName(emp.name || `${emp.firstName || ''} ${emp.lastName || ''}`.trim())

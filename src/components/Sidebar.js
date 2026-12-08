@@ -37,6 +37,24 @@ import { FaAudible, FaHeartCircleCheck, FaTimeline } from 'react-icons/fa6';
 import axios from 'axios';
 import { API_ENDPOINTS } from '../config/api.config';
 
+let lastRejectedVerificationToken = null;
+let pendingVerificationInFlight = null;
+
+const isJwtTokenExpired = (token) => {
+  try {
+    if (!token || !token.includes('.')) return true;
+    const base64Url = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64Url.padEnd(base64Url.length + ((4 - (base64Url.length % 4)) % 4), '=');
+    const payload = JSON.parse(atob(padded));
+    if (typeof payload?.exp === 'number') {
+      return payload.exp * 1000 <= Date.now();
+    }
+    return false;
+  } catch {
+    return false;
+  }
+};
+
 const Sidebar = ({ user, sidebarCollapsed, sidebarOpen, isMobile, onItemClick, onLogout }) => {
   const [masterOpen, setMasterOpen] = useState(false);
   const [employeeOpen, setEmployeeOpen] = useState(false);
@@ -121,24 +139,61 @@ const Sidebar = ({ user, sidebarCollapsed, sidebarOpen, isMobile, onItemClick, o
   const [verificationPendingCount, setVerificationPendingCount] = useState(0);
 
   useEffect(() => {
+    // Only HR approves/rejects client site work requests
+    const canViewVerificationCount = userRole === 'Hr';
+    if (!canViewVerificationCount) {
+      setVerificationPendingCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    let authStopped = false;
+    let syncInterval = null;
+
     const fetchPendingVerificationCount = async () => {
+      if (cancelled) return;
       try {
         const token = localStorage.getItem('jwtToken');
-        if (!token) return;
-        const res = await axios.get(API_ENDPOINTS.CLIENT_VERIFICATION_PENDING_COUNT, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        if (res.data && res.data.pendingCount !== undefined) {
+        if (!token || isJwtTokenExpired(token)) {
+          setVerificationPendingCount(0);
+          return;
+        }
+        if ((authStopped && token === lastRejectedVerificationToken) || token === lastRejectedVerificationToken) {
+          return;
+        }
+        authStopped = false;
+        if (!pendingVerificationInFlight || pendingVerificationInFlight.token !== token) {
+          const reqPromise = axios
+            .get(API_ENDPOINTS.CLIENT_VERIFICATION_PENDING_COUNT, {
+              headers: { Authorization: token.startsWith('Bearer ') ? token : `Bearer ${token}` }
+            })
+            .finally(() => {
+              if (pendingVerificationInFlight?.promise === reqPromise) {
+                pendingVerificationInFlight = null;
+              }
+            });
+          pendingVerificationInFlight = { token, promise: reqPromise };
+        }
+        const res = await pendingVerificationInFlight.promise;
+        if (!cancelled && res.data && res.data.pendingCount !== undefined) {
           setVerificationPendingCount(Number(res.data.pendingCount));
           return;
         }
       } catch (err) {
-        // Fallback
+        if (err?.response?.status === 401 || err?.response?.status === 403) {
+          authStopped = true;
+          lastRejectedVerificationToken = localStorage.getItem('jwtToken');
+          if (syncInterval) {
+            clearInterval(syncInterval);
+            syncInterval = null;
+          }
+          return;
+        }
       }
       try {
         const stored = JSON.parse(localStorage.getItem('hrms_client_verifications') || '[]');
         const count = stored.filter(r => r.status === 'PENDING_VERIFICATION' || r.status === 'PENDING').length;
-        setVerificationPendingCount(count);
+        if (!cancelled) setVerificationPendingCount(count);
       } catch {
         // ignore
       }
@@ -154,15 +209,16 @@ const Sidebar = ({ user, sidebarCollapsed, sidebarOpen, isMobile, onItemClick, o
 
     // Poll every 10 seconds so when another HR approves on their computer,
     // this HR's counter automatically decreases/increases accordingly
-    const syncInterval = setInterval(fetchPendingVerificationCount, 10000);
+    syncInterval = setInterval(fetchPendingVerificationCount, 10000);
 
     return () => {
+      cancelled = true;
       window.removeEventListener('hrms_client_verification_updated', handleSync);
       window.removeEventListener('storage', handleSync);
       window.removeEventListener('focus', handleSync);
-      clearInterval(syncInterval);
+      if (syncInterval) clearInterval(syncInterval);
     };
-  }, []);
+  }, [userRole]);
 
   // Menu items accessible to all roles
   const menuItems = [
@@ -215,8 +271,8 @@ const Sidebar = ({ user, sidebarCollapsed, sidebarOpen, isMobile, onItemClick, o
     { path: '/attendance', icon: <FaCalendarCheck />, label: 'Mark Attendance', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
     { path: '/my-shift', icon: <FaClock />, label: 'My Shift', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
     { path: '/client-site-work', icon: <FaMapMarker />, label: 'Client Site Work', roles: ['Admin', 'Hr', 'Manager', 'Employee'], showBadge: true },
-    { path: '/roster-management', icon: <FaCalendarAlt />, label: 'Roster Management', roles: ['Hr'] },
-    { path: '/attendance-policy', icon: <FaCog />, label: 'Attendance Policy', roles: ['Hr'] },
+    { path: '/roster-management', icon: <FaCalendarAlt />, label: 'Roster Management', roles: ['Admin', 'Hr'] },
+    { path: '/attendance-policy', icon: <FaCog />, label: 'Attendance Policy', roles: ['Admin', 'Hr'] },
     
 {
   icon: <FaCog />,
@@ -493,7 +549,7 @@ const masterItems = [
                     {!sidebarCollapsed && (
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
                         <span>{item.label}</span>
-                        {item.showBadge && verificationPendingCount > 0 && (userRole === 'Hr' || userRole === 'Admin') && (
+                        {item.showBadge && verificationPendingCount > 0 && userRole === 'Hr' && (
                           <span
                             style={{
                               background: 'var(--accent-indigo)',
@@ -816,7 +872,7 @@ const masterItems = [
             {!sidebarCollapsed && (
               <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
                 <span>{item.label}</span>
-                {item.showBadge && verificationPendingCount > 0 && (userRole === 'Hr' || userRole === 'Admin') && (
+                {item.showBadge && verificationPendingCount > 0 && userRole === 'Hr' && (
                   <span
                     style={{
                       background: 'var(--accent-indigo, #4338ca)',

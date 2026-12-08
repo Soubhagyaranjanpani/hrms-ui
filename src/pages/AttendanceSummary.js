@@ -1,34 +1,194 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import axios from 'axios';
-import { FaChartPie, FaCalendarAlt, FaTrophy, FaClock, FaCheckCircle, FaTimesCircle, FaUmbrellaBeach, FaChevronLeft, FaChevronRight } from 'react-icons/fa';
+import {
+  FaChartPie, FaCalendarAlt, FaClock, FaCheckCircle, FaTimesCircle, FaUmbrellaBeach,
+  FaChevronLeft, FaChevronRight, FaChevronDown, FaDownload, FaSyncAlt
+} from 'react-icons/fa';
+import {
+  Chart as ChartJS,
+  ArcElement,
+  CategoryScale,
+  LinearScale,
+  BarElement,
+  Tooltip,
+  Legend
+} from 'chart.js';
+import { Doughnut, Bar } from 'react-chartjs-2';
 import { API_ENDPOINTS, STORAGE_KEYS } from '../config/api.config';
 import { toast, ToastContainer } from '../components/Toast';
-import LoadingSpinner from '../components/LoadingSpinner';
 import {
-  getUnifiedTodayAttendance,
-  getCurrentUserAttendanceLogs,
   filterBackendRecordsForCurrentEmployee,
-  recordMatchesCurrentEmployee,
-  calculateShiftAttendance,
-  getShiftByCode,
-  format12Hour
+  format12Hour,
+  extractBackendErrorMessage,
+  computeWorkingDaysStats,
+  ATTENDANCE_CALENDAR_SCOPED_CSS
 } from '../utils/rosterUtils';
+
+ChartJS.register(ArcElement, CategoryScale, LinearScale, BarElement, Tooltip, Legend);
+
+/* Layout-only styles (no effect on data or API logic) */
+const LAYOUT_CSS = `
+.as-page { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+.as-card { background: #fff; border: 1px solid var(--border-light, #e2e8f0); border-radius: 16px; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); }
+
+.as-shift-chip { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 700; }
+.as-shift-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+
+.as-toolbar { padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.as-toolbar-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.as-select { padding: 8px 12px; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; font-size: 13px; font-weight: 600; color: #0f172a; cursor: pointer; }
+.as-select:focus-visible, .as-btn:focus-visible, .as-icon-btn:focus-visible, .as-chip:focus-visible, .as-toggle:focus-visible { outline: 2px solid #4f46e5; outline-offset: 2px; }
+.as-icon-btn { width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; color: #334155; cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease; }
+.as-icon-btn:hover { background: #eef2ff; border-color: #a5b4fc; }
+.as-btn { display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; color: #334155; font-size: 13px; font-weight: 700; cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease; }
+.as-btn:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; }
+.as-btn:disabled { opacity: 0.6; cursor: default; }
+.as-btn-primary { background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%); border-color: transparent; color: #fff; }
+.as-btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, #5b5ee8 0%, #4338ca 100%); border-color: transparent; }
+.as-spin { animation: asSpin 0.9s linear infinite; }
+@keyframes asSpin { to { transform: rotate(360deg); } }
+
+.as-error { padding: 12px 16px; border-radius: 12px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+
+.as-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 18px; }
+.as-rate { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+.as-rate-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.as-h3 { font-size: 14px; font-weight: 700; margin: 0; color: #0f172a; font-family: 'Sora', sans-serif; }
+.as-rating { font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; }
+.as-ring { position: relative; height: 210px; display: flex; align-items: center; justify-content: center; }
+.as-ring-center { position: absolute; inset: 0 0 34px 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+.as-ring-center strong { font-family: 'Sora', sans-serif; font-size: 28px; color: #0f172a; }
+.as-ring-center span { font-size: 11px; color: var(--text-muted, #64748b); }
+.as-bar-track { background: #e5e7eb; border-radius: 10px; height: 8px; overflow: hidden; }
+.as-bar-fill { height: 100%; border-radius: 10px; transition: width 0.8s cubic-bezier(0.22, 1, 0.36, 1); }
+.as-meta { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; color: var(--text-muted, #64748b); }
+.as-meta strong { color: #0f172a; }
+.as-note { padding: 10px 12px; border-radius: 10px; font-size: 13px; margin: 0; }
+
+.as-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-content: stretch; grid-auto-rows: 1fr; }
+.as-kpi { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 10px 12px; border: 1px solid var(--border-light, #e2e8f0); border-top-width: 3px; border-radius: 14px; background: #fff; }
+.as-kpi-label { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: var(--text-muted, #64748b); text-transform: uppercase; }
+.as-kpi-value { font-family: 'Sora', sans-serif; font-size: 24px; font-weight: 700; margin-top: 4px; line-height: 1.15; }
+.as-kpi-note { font-size: 11px; color: var(--text-muted, #64748b); margin-top: 2px; }
+
+.as-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
+.as-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.as-toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 14px 18px; background: #fff; border: 1px solid var(--border-light, #e2e8f0); border-radius: 14px; cursor: pointer; text-align: left; font-family: inherit; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease; }
+.as-toggle:hover { border-color: #a5b4fc; }
+.as-toggle.is-open { border-color: #6366f1; background: #eef2ff; box-shadow: 0 4px 14px rgba(79, 70, 229, 0.12); }
+.as-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.as-toggle-text strong { font-family: 'Sora', sans-serif; font-size: 14px; color: #0f172a; }
+.as-toggle-text small { font-size: 12px; color: var(--text-muted, #64748b); }
+.as-chev { display: inline-flex; color: #4f46e5; transition: transform 0.3s ease; flex: none; }
+.as-toggle.is-open .as-chev { transform: rotate(180deg); }
+
+.as-panel { padding: 18px 20px; display: flex; flex-direction: column; flex: 1 1 auto; animation: asPanelIn 0.4s ease both; }
+.as-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+.as-panel-chart { position: relative; flex: 1 1 auto; min-height: 340px; }
+@keyframes asPanelIn { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
+
+.as-cal-grid-anim { animation: asGridIn 0.35s ease both; }
+.as-cal-grid-anim .calendar-day:not(.empty) { animation: asDayPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both; animation-delay: calc(var(--i, 0) * 14ms); }
+.as-cal-grid-anim .calendar-day.calendar-day-today { animation: asDayPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both, asTodayPulse 2s ease-in-out 1s infinite; animation-delay: calc(var(--i, 0) * 14ms), 1s; }
+.as-cal-grid-anim .calendar-day:not(.empty):hover { transform: translateY(-2px) scale(1.04); transition: transform 0.18s ease; }
+@keyframes asGridIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes asDayPop { from { opacity: 0; transform: scale(0.6) translateY(6px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+@keyframes asTodayPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.45); } 50% { box-shadow: 0 0 0 6px rgba(79, 70, 229, 0); } }
+
+.as-records { padding: 18px 20px; }
+.as-records-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+.as-chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.as-chip { padding: 6px 12px; border-radius: 999px; border: 1px solid #cbd5e1; background: #fff; color: #475569; font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.15s ease; }
+.as-chip:hover { border-color: #a5b4fc; }
+.as-chip.is-active { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+.as-table-wrap { overflow-x: auto; border: 1px solid var(--border-light, #e2e8f0); border-radius: 12px; max-height: 420px; overflow-y: auto; }
+.as-table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 520px; }
+.as-table th { position: sticky; top: 0; background: #f8fafc; text-align: left; padding: 10px 14px; font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; border-bottom: 1px solid #e2e8f0; }
+.as-table td { padding: 10px 14px; border-bottom: 1px solid #f1f5f9; color: #0f172a; }
+.as-table tr:last-child td { border-bottom: none; }
+.as-table tr.is-today td { background: #eef2ff; }
+.as-status { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+.as-empty-rows { padding: 28px; text-align: center; color: #94a3b8; font-size: 13px; }
+
+.as-toggles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.as-toggle { min-height: 76px; }
+.as-toggle-ico { width: 38px; height: 38px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; flex: none; background: #eef2ff; color: #4f46e5; }
+.as-toggle.is-open .as-toggle-ico { background: #4f46e5; color: #fff; }
+.as-toggle-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.as-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
+.as-panels > .as-span-all { grid-column: 1 / -1; }
+
+@media (max-width: 1000px) {
+  .as-hero { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .as-split { grid-template-columns: minmax(0, 1fr); }
+  .as-toggles { grid-template-columns: minmax(0, 1fr); }
+  .as-panels { grid-template-columns: minmax(0, 1fr); }
+  .as-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .as-panel, .as-cal-grid-anim, .as-cal-grid-anim .calendar-day, .as-spin { animation: none !important; }
+  .as-bar-fill { transition: none; }
+}
+`;
+
+const STATUS_STYLES = {
+  PRESENT: { bg: '#d1fae5', color: '#065f46', label: 'Present' },
+  HALF_DAY: { bg: '#fef3c7', color: '#92400e', label: 'Half Day' },
+  LEAVE: { bg: '#dbeafe', color: '#1e40af', label: 'Leave' },
+  ABSENT: { bg: '#fee2e2', color: '#991b1b', label: 'Absent' },
+  WEEKEND: { bg: '#e2e8f0', color: '#475569', label: 'Weekend' },
+  HOLIDAY: { bg: '#ede9fe', color: '#5b21b6', label: 'Holiday' },
+  PENDING: { bg: '#f1f5f9', color: '#64748b', label: 'Pending' }
+};
 
 const AttendanceSummary = ({ user }) => {
   const [summary, setSummary] = useState(null);
+  const [rawSummaryData, setRawSummaryData] = useState(null);
+  const [dashRawRecords, setDashRawRecords] = useState([]);
+  const [myRawRecords, setMyRawRecords] = useState([]);
+  const [assignedShift, setAssignedShift] = useState(null);
+  const [shiftLoaded, setShiftLoaded] = useState(false);
   const [month, setMonth] = useState(new Date().getMonth() + 1);
   const [year, setYear] = useState(new Date().getFullYear());
   const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState('');
   const [monthlyRecords, setMonthlyRecords] = useState([]);
+  const [breakdownOpen, setBreakdownOpen] = useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [recordsOpen, setRecordsOpen] = useState(false);
   const [currentMonth, setCurrentMonth] = useState(new Date());
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const reqSeqRef = useRef(0);
+  const breakdownPanelRef = useRef(null);
+  const calendarPanelRef = useRef(null);
+  const recordsPanelRef = useRef(null);
+  const panelToScrollRef = useRef(null);
+
+  useEffect(() => {
+    const panel = panelToScrollRef.current?.current;
+    panelToScrollRef.current = null;
+    if (!panel || typeof panel.scrollIntoView !== 'function') return;
+
+    const reduceMotion =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        : false;
+    panel.scrollIntoView({
+      behavior: reduceMotion ? 'instant' : 'smooth',
+      block: 'start',
+      inline: 'nearest'
+    });
+  }, [breakdownOpen, calendarOpen, recordsOpen]);
 
   const getAuthConfig = () => {
-    const rawToken = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN) || 
-                     localStorage.getItem('jwtToken') || 
+    const rawToken = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN) ||
+                     localStorage.getItem('jwtToken') ||
                      localStorage.getItem('token');
     const token = rawToken ? (rawToken.startsWith('Bearer ') ? rawToken : `Bearer ${rawToken}`) : '';
     return {
-      headers: { 
+      headers: {
         Authorization: token,
         'Content-Type': 'application/json'
       }
@@ -103,337 +263,197 @@ const AttendanceSummary = ({ user }) => {
     return `${year}-${month}-${day}`;
   };
 
-  const getClientSiteApprovedRecords = () => {
-    try {
-      const onSiteStored = JSON.parse(localStorage.getItem('hrms_onsite_attendance') || '[]');
-      const clientVerifications = JSON.parse(localStorage.getItem('hrms_client_verifications') || '[]');
-      const currentEmp = (localStorage.getItem(STORAGE_KEYS.USERNAME) || localStorage.getItem('username') || '').trim().toLowerCase();
-      const currentEmpId = String(localStorage.getItem(STORAGE_KEYS.EMPLOYEE_ID) || localStorage.getItem('employeeId') || '').trim();
-      let userData = {};
-      try { userData = JSON.parse(localStorage.getItem(STORAGE_KEYS.USER_DATA) || '{}'); } catch {}
-      const userEmail = String(userData.email || '').trim().toLowerCase();
-      const userName = String(userData.name || '').trim().toLowerCase();
-      const userEmpId = String(userData.id || userData.employeeId || '').trim();
-
-      const matchUser = (emp, empId, name) => {
-        const e = String(emp || '').trim().toLowerCase();
-        const id = String(empId || '').trim();
-        const n = String(name || '').trim().toLowerCase();
-
-        if (!e && !id && !n) return false;
-        if (currentEmp) {
-          if (e === currentEmp) return true;
-          if (e && (e.startsWith(currentEmp) || currentEmp.startsWith(e))) return true;
-          const currentPrefix = currentEmp.split('@')[0];
-          if (currentPrefix && (e === currentPrefix || e.startsWith(currentPrefix) || currentPrefix.startsWith(e))) return true;
-        }
-        if (userEmail) {
-          if (e === userEmail) return true;
-          const emailPrefix = userEmail.split('@')[0];
-          if (emailPrefix && (e === emailPrefix || e.startsWith(emailPrefix) || emailPrefix.startsWith(e))) return true;
-        }
-        if (currentEmpId && currentEmpId !== 'null' && currentEmpId !== 'undefined' && id && id === currentEmpId) return true;
-        if (userEmpId && userEmpId !== 'null' && userEmpId !== 'undefined' && id && id === userEmpId) return true;
-        if (userName && n && (n === userName || n.includes(userName) || userName.includes(n))) return true;
-        return false;
-      };
-
-      const map = {};
-
-      // 1. From hrms_onsite_attendance
-      onSiteStored.forEach(r => {
-        if (matchUser(r.employee, r.employeeId, r.employeeName) && r.date) {
-          const normD = normalizeDate(r.date);
-          map[normD] = {
-            id: r.id || `onsite-${normD}`,
-            date: normD,
-            status: 'PRESENT',
-            checkIn: r.checkIn || '09:00:00',
-            checkOut: r.checkOut || '18:00:00',
-            workingHours: r.workingHours !== undefined ? Number(r.workingHours) : 9.0,
-            onSite: true,
-            isApproved: true,
-            clientName: r.clientName || 'Client Site Work',
-            remarks: r.remarks || 'Client Site Visit Approved by HR'
-          };
-        }
-      });
-
-      // 2. From hrms_client_verifications
-      clientVerifications.forEach(v => {
-        const isApproved = v.status === 'APPROVED' || v.status === 'ON_SITE_APPROVED';
-        if (isApproved && matchUser(v.submittedBy, v.employeeId, v.submittedByName)) {
-          const vDates = Array.isArray(v.dates) && v.dates.length > 0
-            ? v.dates
-            : (v.date ? [v.date] : (v.visitDate ? [v.visitDate] : []));
-          vDates.forEach(d => {
-            const normD = normalizeDate(d);
-            if (!map[normD]) {
-              map[normD] = {
-                id: `verification-${v.id}-${normD}`,
-                date: normD,
-                status: 'PRESENT',
-                checkIn: '09:00:00',
-                checkOut: '18:00:00',
-                workingHours: 9.0,
-                onSite: true,
-                isApproved: true,
-                clientName: v.clientName || 'Client Site Work',
-                remarks: v.remarks || 'Client Site Visit Approved by HR'
-              };
-            }
-          });
-        }
-      });
-
-      return Object.values(map);
-    } catch (e) {
-      console.warn('Error reading approved client site records:', e);
-      return [];
-    }
-  };
-
-  const fetchSummary = async () => {
+  const fetchSummaryAndCalendar = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
+    setApiError('');
+
     try {
-      let basePresent = 0;
-      let baseAbsent = 0;
-      let baseLeave = 0;
-      let baseHalf = 0;
-      let baseHours = 0;
-      let rawRecords = [];
+      const [sumRes, myRes, dashRes, myShiftRes] = await Promise.allSettled([
+        axios.get(API_ENDPOINTS.GET_SUMMARY, { params: { month, year }, ...getAuthConfig() }),
+        axios.get(API_ENDPOINTS.GET_MY_ATTENDANCE, getAuthConfig()),
+        axios.get(API_ENDPOINTS.GET_DASHBOARD, { params: { month, year }, ...getAuthConfig() }),
+        axios.get(API_ENDPOINTS.GET_MY_SHIFT, getAuthConfig())
+      ]);
 
-      try {
-        const response = await axios.get(API_ENDPOINTS.GET_SUMMARY, {
-          params: { month, year },
-          ...getAuthConfig()
-        });
-        const summaryData = response.data?.response || response.data?.data || response.data;
-        if (summaryData) {
-          basePresent = Number(summaryData.presentDays || 0);
-          baseAbsent = Number(summaryData.absentDays || 0);
-          baseLeave = Number(summaryData.leaveDays || 0);
-          baseHalf = Number(summaryData.halfDays || 0);
-          baseHours = Number(summaryData.totalWorkingHours || 0);
-        }
-      } catch (err) {
-        console.warn('Backend GET_SUMMARY error, computing from client records:', err);
-      }
+      if (seq !== reqSeqRef.current) return;
 
-      // Fetch raw records to check which dates are already marked present
-      try {
-        const myRes = await axios.get(API_ENDPOINTS.GET_MY_ATTENDANCE, getAuthConfig());
-        rawRecords = filterBackendRecordsForCurrentEmployee(parseAttendanceRecords(myRes.data), user);
-      } catch (e) {}
-
-      if (rawRecords.length === 0) {
-        try {
-          const dashRes = await axios.get(API_ENDPOINTS.GET_DASHBOARD, {
-            params: { month, year },
-            ...getAuthConfig()
+      if (myShiftRes.status === 'fulfilled') {
+        const myShift = myShiftRes.value.data?.response || myShiftRes.value.data?.data || myShiftRes.value.data;
+        if (myShift && myShift.code && myShift.startTime && myShift.endTime && myShift.isActive !== false) {
+          setAssignedShift({
+            ...myShift,
+            startTime: String(myShift.startTime).substring(0, 5),
+            endTime: String(myShift.endTime).substring(0, 5)
           });
-          rawRecords = filterBackendRecordsForCurrentEmployee(parseAttendanceRecords(dashRes.data), user);
-        } catch (e) {}
+        } else {
+          setAssignedShift(null);
+        }
+      } else {
+        setAssignedShift(null);
+      }
+      setShiftLoaded(true);
+
+      if (sumRes.status === 'fulfilled') {
+        const summaryData = sumRes.value.data?.response || sumRes.value.data?.data || sumRes.value.data;
+        if (!summaryData || typeof summaryData !== 'object') {
+          setSummary(null);
+          setRawSummaryData(null);
+        } else {
+          setRawSummaryData(summaryData);
+          const presentDays = Number(summaryData.presentDays || 0);
+          const absentDays = Number(summaryData.absentDays || 0);
+          const leaveDays = Number(summaryData.leaveDays || 0);
+          const halfDays = Number(summaryData.halfDays || 0);
+          const totalWorkingHours = Number(summaryData.totalWorkingHours || 0);
+          const totalWorkingDays = presentDays + absentDays + leaveDays + halfDays;
+
+          setSummary({
+            presentDays,
+            absentDays,
+            leaveDays,
+            halfDays,
+            totalWorkingHours,
+            totalWorkingDays
+          });
+        }
+      } else {
+        const message = extractBackendErrorMessage(sumRes.reason, 'Failed to fetch attendance summary');
+        setApiError(message);
+        toast.error('Error', message);
+        setSummary(null);
+        setRawSummaryData(null);
       }
 
-      // Read client site approved dates for the selected month and year
-      const approvedOnSite = getClientSiteApprovedRecords();
       const monthStr = String(month).padStart(2, '0');
       const yearStr = String(year);
+      const map = {};
 
-      let additionalPresent = 0;
-      let additionalHours = 0;
+      const mergeRecords = (items, isMy) => {
+        (items || []).forEach(r => {
+          const normDate = normalizeDate(r.date || r.attendanceDate || r.punchDate || r.checkInDate);
+          if (!normDate) return;
+          const [ry, rm] = normDate.split('-');
+          if (ry !== yearStr || rm !== monthStr) return;
 
-      approvedOnSite.forEach(onSiteRec => {
-        const [y, m] = (onSiteRec.date || '').split('-');
-        if (y === yearStr && m === monthStr) {
-          // Check if already recorded as PRESENT in backend raw records
-          const backendRec = rawRecords.find(r => normalizeDate(r.date || r.attendanceDate || r.punchDate) === onSiteRec.date);
-          const alreadyPresentInBackend = backendRec && (
-            normalizeStatus(backendRec.status || backendRec.attendanceStatus, backendRec.checkIn) === 'PRESENT' ||
-            (backendRec.checkIn && backendRec.checkIn !== '--:--')
+          const existing = map[normDate] || {};
+          const checkIn = isMy ? (r.checkIn || r.inTime || r.punchIn || existing.checkIn) : (existing.checkIn || r.checkIn || r.inTime || r.punchIn);
+          const checkOut = isMy ? (r.checkOut || r.outTime || r.punchOut || existing.checkOut) : (existing.checkOut || r.checkOut || r.outTime || r.punchOut);
+          const isApproved = r.isApproved || r.approved || r.onSite || r.approvalStatus === 'APPROVED';
+          const status = normalizeStatus(
+            isMy ? (r.status || r.attendanceStatus || existing.status) : (existing.status && existing.status !== 'PENDING' ? existing.status : (r.status || r.attendanceStatus)),
+            checkIn,
+            isApproved
           );
+          map[normDate] = {
+            ...existing,
+            ...r,
+            date: normDate,
+            checkIn,
+            checkOut,
+            status,
+            workingHours: r.workingHours !== undefined ? Number(r.workingHours) : (r.hours !== undefined ? Number(r.hours) : (existing.workingHours ?? 0))
+          };
+        });
+      };
 
-          if (!alreadyPresentInBackend) {
-            additionalPresent += 1;
-            additionalHours += (onSiteRec.workingHours !== undefined ? Number(onSiteRec.workingHours) : 9.0);
-          }
-        }
-      });
+      const dashFiltered = dashRes.status === 'fulfilled'
+        ? filterBackendRecordsForCurrentEmployee(parseAttendanceRecords(dashRes.value.data).filter(r => r && r.isDeleted !== true), user)
+        : [];
+      const myFiltered = myRes.status === 'fulfilled'
+        ? filterBackendRecordsForCurrentEmployee(parseAttendanceRecords(myRes.value.data).filter(r => r && r.isDeleted !== true), user)
+        : [];
 
-      // Merge today's unified punch if within selected month/year (strictly scoped to current employee)
-      const todayRec = getUnifiedTodayAttendance(user);
-      if (todayRec && todayRec.date && todayRec.checkIn) {
-        const [ty, tm] = todayRec.date.split('-');
-        if (ty === yearStr && tm === monthStr) {
-          const inBackend = rawRecords.find(r => normalizeDate(r.date || r.attendanceDate || r.punchDate) === todayRec.date);
-          const alreadyMarked = inBackend && (
-            normalizeStatus(inBackend.status || inBackend.attendanceStatus, inBackend.checkIn) === 'PRESENT' ||
-            (inBackend.checkIn && inBackend.checkIn !== '--:--')
-          );
-          if (!alreadyMarked) {
-            if (todayRec.status === 'HALF_DAY') {
-              baseHalf += 1;
-            } else {
-              additionalPresent += 1;
-            }
-            additionalHours += Number(todayRec.workingHours || 0);
-          }
-        }
-      }
+      setDashRawRecords(dashFiltered);
+      setMyRawRecords(myFiltered);
 
-      const finalPresent = basePresent + additionalPresent;
-      const finalAbsent = Math.max(0, baseAbsent - additionalPresent);
-      const finalHours = baseHours + additionalHours;
-      const totalDays = finalPresent + finalAbsent + baseLeave + baseHalf;
+      mergeRecords(dashFiltered, false);
+      mergeRecords(myFiltered, true);
 
-      setSummary({
-        presentDays: finalPresent,
-        absentDays: finalAbsent,
-        leaveDays: baseLeave,
-        halfDays: baseHalf,
-        totalWorkingHours: finalHours,
-        totalWorkingDays: totalDays
-      });
+      setMonthlyRecords(Object.values(map));
     } catch (error) {
-      console.error('Error fetching summary:', error);
-      const message = error.response?.data?.message || 'Failed to fetch attendance summary';
+      if (seq !== reqSeqRef.current) return;
+      const message = extractBackendErrorMessage(error, 'Failed to fetch attendance summary');
+      setApiError(message);
       toast.error('Error', message);
       setSummary(null);
+      setRawSummaryData(null);
+      setDashRawRecords([]);
+      setMyRawRecords([]);
+      setMonthlyRecords([]);
     } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchMonthlyRecords = async () => {
-    try {
-      let rawRecords = [];
-      try {
-        const response = await axios.get(API_ENDPOINTS.GET_MY_ATTENDANCE, getAuthConfig());
-        rawRecords = filterBackendRecordsForCurrentEmployee(parseAttendanceRecords(response.data), user);
-      } catch (err) {}
-
-      if (rawRecords.length === 0) {
-        try {
-          const dashRes = await axios.get(API_ENDPOINTS.GET_DASHBOARD, {
-            params: { month, year },
-            ...getAuthConfig()
-          });
-          rawRecords = filterBackendRecordsForCurrentEmployee(parseAttendanceRecords(dashRes.data), user);
-        } catch (e) {}
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
       }
-
-      // Merge approved client site records
-      const approvedOnSite = getClientSiteApprovedRecords();
-      approvedOnSite.forEach(onSiteRec => {
-        const existingIdx = rawRecords.findIndex(r => normalizeDate(r.date || r.attendanceDate || r.punchDate) === onSiteRec.date);
-        if (existingIdx >= 0) {
-          rawRecords[existingIdx] = {
-            ...rawRecords[existingIdx],
-            status: 'PRESENT',
-            checkIn: rawRecords[existingIdx].checkIn || onSiteRec.checkIn,
-            checkOut: rawRecords[existingIdx].checkOut || onSiteRec.checkOut,
-            workingHours: rawRecords[existingIdx].workingHours || onSiteRec.workingHours,
-            onSite: true,
-            isApproved: true,
-            clientName: onSiteRec.clientName,
-            remarks: onSiteRec.remarks
-          };
-        } else {
-          rawRecords.push(onSiteRec);
-        }
-      });
-
-      // Merge today's unified punch and local logs (strictly scoped to current employee)
-      const todayRec = getUnifiedTodayAttendance(user);
-      if (todayRec && todayRec.date && (todayRec.checkIn || todayRec.checkOut)) {
-        const normD = normalizeDate(todayRec.date);
-        const exIdx = rawRecords.findIndex(r => normalizeDate(r.date || r.attendanceDate || r.punchDate) === normD);
-        const todayObj = {
-          id: `today-${normD}`,
-          date: normD,
-          checkIn: todayRec.checkIn,
-          checkOut: todayRec.checkOut,
-          workingHours: todayRec.workingHours || 0,
-          status: todayRec.status || 'PRESENT',
-          shiftCode: todayRec.shiftCode || 'GS'
-        };
-        if (exIdx >= 0) {
-          rawRecords[exIdx] = { ...rawRecords[exIdx], ...todayObj };
-        } else {
-          rawRecords.push(todayObj);
-        }
-      }
-
-      const logs = getCurrentUserAttendanceLogs(user);
-      logs.forEach(logRec => {
-        if (logRec && logRec.date && (logRec.checkIn || logRec.checkOut)) {
-          const normD = normalizeDate(logRec.date);
-          const exIdx = rawRecords.findIndex(r => normalizeDate(r.date || r.attendanceDate || r.punchDate) === normD);
-          if (exIdx === -1) {
-            rawRecords.push({
-              id: `log-${normD}`,
-              date: normD,
-              checkIn: logRec.checkIn,
-              checkOut: logRec.checkOut,
-              workingHours: logRec.workingHours || 0,
-              status: logRec.status || 'PRESENT',
-              shiftCode: logRec.shiftCode || 'GS'
-            });
-          }
-        }
-      });
-
-      const transformed = rawRecords.map(r => {
-        const checkIn = r.checkIn || r.inTime || r.punchIn;
-        const isApproved = r.isApproved || r.approved || r.onSite || r.approvalStatus === 'APPROVED';
-        return {
-          ...r,
-          date: normalizeDate(r.date || r.attendanceDate || r.punchDate || r.checkInDate),
-          checkIn,
-          checkOut: r.checkOut || r.outTime || r.punchOut,
-          status: normalizeStatus(r.status || r.attendanceStatus, checkIn, isApproved),
-          workingHours: r.workingHours !== undefined ? r.workingHours : (r.hours || 0)
-        };
-      });
-
-      setMonthlyRecords(transformed);
-    } catch (error) {
-      console.error('Error fetching monthly records:', error);
     }
-  };
+  }, [month, year, user]);
 
   useEffect(() => {
-    fetchSummary();
-    fetchMonthlyRecords();
+    fetchSummaryAndCalendar();
 
-    const handleSync = (e) => {
-      if (e?.detail && !recordMatchesCurrentEmployee(e.detail, user)) return;
-      fetchSummary();
-      fetchMonthlyRecords();
+    const handleSync = () => {
+      fetchSummaryAndCalendar();
     };
 
-    window.addEventListener('hrms_client_verification_updated', handleSync);
     window.addEventListener('hrms_attendance_updated', handleSync);
-    window.addEventListener('hrms_today_punches_updated', handleSync);
-    window.addEventListener('storage', handleSync);
 
     return () => {
-      window.removeEventListener('hrms_client_verification_updated', handleSync);
       window.removeEventListener('hrms_attendance_updated', handleSync);
-      window.removeEventListener('hrms_today_punches_updated', handleSync);
-      window.removeEventListener('storage', handleSync);
     };
-  }, [month, year, user]);
+  }, [fetchSummaryAndCalendar]);
 
   // Sync current month with selected month/year
   useEffect(() => {
     setCurrentMonth(new Date(year, month - 1, 1));
   }, [month, year]);
 
-  const attendanceRate = summary?.totalWorkingDays && summary.totalWorkingDays > 0
-    ? ((summary.presentDays / summary.totalWorkingDays) * 100).toFixed(1)
-    : 0;
+  const workingStats = useMemo(() => computeWorkingDaysStats({
+    dashboardRecords: dashRawRecords,
+    myRecords: myRawRecords,
+    summaryData: rawSummaryData,
+    month,
+    year,
+    todayYMD: getTodayStr()
+  }), [dashRawRecords, myRawRecords, rawSummaryData, month, year]);
+
+  const attendanceRate = workingStats.elapsedWorkingDays > 0
+    ? workingStats.attendancePercentage
+    : '0.0';
+
+  const summaryStatusChartData = useMemo(() => ({
+    labels: ['Present', 'Half Day', 'Approved Leave', 'Absent'],
+    datasets: [
+      {
+        data: [
+          workingStats.presentDays,
+          workingStats.halfDays,
+          workingStats.leaveDays,
+          workingStats.absentDays
+        ],
+        backgroundColor: ['#10b981', '#f59e0b', '#3b82f6', '#ef4444'],
+        borderWidth: 0
+      }
+    ]
+  }), [workingStats]);
+
+  const summaryBreakdownChartData = useMemo(() => ({
+    labels: ['Scheduled', 'Elapsed', 'Present', 'Leave', 'Absent', 'Off/Holiday'],
+    datasets: [
+      {
+        label: 'Days',
+        data: [
+          workingStats.scheduledWorkingDays ?? summary?.totalWorkingDays ?? 0,
+          workingStats.elapsedWorkingDays ?? 0,
+          workingStats.presentDays,
+          workingStats.leaveDays,
+          workingStats.absentDays,
+          (workingStats.holidaysCount ?? 0) + (workingStats.weeklyOffsCount ?? 0)
+        ],
+        backgroundColor: ['#6366f1', '#0ea5e9', '#10b981', '#3b82f6', '#ef4444', '#8b5cf6'],
+        borderRadius: 6
+      }
+    ]
+  }), [workingStats, summary]);
 
   const getRatingColor = () => {
     const rate = parseFloat(attendanceRate);
@@ -445,11 +465,30 @@ const AttendanceSummary = ({ user }) => {
 
   const rating = getRatingColor();
   const currentYear = new Date().getFullYear();
-  const years = Array.from({ length: 5 }, (_, i) => currentYear - 2 + i);
+  const years = useMemo(() => {
+    const base = Array.from({ length: 5 }, (_, i) => currentYear - 2 + i);
+    if (!base.includes(year)) base.push(year);
+    return base.sort((a, b) => a - b);
+  }, [currentYear, year]);
 
   const formatHours = (hours) => {
-    if (!hours && hours !== 0) return '0.0';
-    return hours.toFixed(1);
+    const num = Number(hours);
+    if (!Number.isFinite(num)) return '0.0';
+    return num.toFixed(1);
+  };
+
+  const formatClock = (t) => {
+    if (!t) return '--:--';
+    try {
+      const raw = String(t);
+      const timePart = raw.includes('T') ? raw.split('T')[1] : raw;
+      const [h, m] = timePart.split('.')[0].split(':');
+      const d = new Date();
+      d.setHours(parseInt(h, 10), parseInt(m, 10));
+      return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return String(t);
+    }
   };
 
   // Calendar generation logic
@@ -467,20 +506,16 @@ const AttendanceSummary = ({ user }) => {
   };
 
   const isFutureDate = (dateStr) => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const checkDate = new Date(dateStr);
-    checkDate.setHours(0, 0, 0, 0);
-    return checkDate > today;
+    return normalizeDate(dateStr) > getTodayStr();
   };
 
   const getDateStatusClass = (dateStr) => {
-    if (isFutureDate(dateStr)) return '';
-    
     const record = getAttendanceForDate(dateStr);
     if (!record) return '';
     const status = normalizeStatus(record.status, record.checkIn, record.isApproved || record.onSite);
-    switch(status) {
+    const isScheduledOffOrLeave = status === 'WEEKEND' || status === 'HOLIDAY' || status === 'LEAVE';
+    if (isFutureDate(dateStr) && !isScheduledOffOrLeave) return '';
+    switch (status) {
       case 'PRESENT': return 'calendar-day-present';
       case 'ABSENT': return 'calendar-day-absent';
       case 'LEAVE': return 'calendar-day-leave';
@@ -492,14 +527,15 @@ const AttendanceSummary = ({ user }) => {
   };
 
   const getStatusTooltip = (dateStr) => {
-    if (isFutureDate(dateStr)) return 'Future date - No data yet';
     const record = getAttendanceForDate(dateStr);
+    const status = record ? normalizeStatus(record.status, record.checkIn, record.isApproved || record.onSite) : '';
+    if (status === 'WEEKEND') return 'Weekly Off (Weekend)';
+    if (status === 'HOLIDAY') return 'Company Holiday';
+    if (status === 'LEAVE') return record.leaveType ? `LEAVE (${record.leaveType})` : 'Approved Leave';
+    if (isFutureDate(dateStr)) return 'Future date - No data yet';
     if (!record) return 'No record';
     if (record.onSite) {
       return `PRESENT (Client Site Approved: ${record.clientName || 'On-Site'}) - ${(record.workingHours || 9).toFixed(1)} hrs`;
-    }
-    if (record.status === 'LEAVE' && record.leaveType) {
-      return `${record.status} (${record.leaveType})`;
     }
     if (record.workingHours) {
       return `${record.status} - ${record.workingHours.toFixed(1)} hrs`;
@@ -513,33 +549,32 @@ const AttendanceSummary = ({ user }) => {
     const daysInMonth = getDaysInMonth(year, month);
     const firstDay = getFirstDayOfMonth(year, month);
     const today = getTodayStr();
-    
+
     const days = [];
-    // Add empty cells for days before month starts
     for (let i = 0; i < firstDay; i++) {
       days.push(<div key={`empty-${i}`} className="calendar-day empty"></div>);
     }
-    
-    // Add cells for each day of the month
+
     for (let day = 1; day <= daysInMonth; day++) {
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       const isToday = dateStr === today;
       const statusClass = getDateStatusClass(dateStr);
       const tooltip = getStatusTooltip(dateStr);
       const isFuture = isFutureDate(dateStr);
-      
+
       days.push(
-        <div 
-          key={day} 
-          className={`calendar-day ${statusClass} ${isToday ? 'calendar-day-today' : ''} ${isFuture ? 'calendar-day-future' : ''}`}
+        <div
+          key={day}
+          className={`calendar-day ${statusClass} ${isToday ? 'calendar-day-today' : ''} ${isFuture && !statusClass ? 'calendar-day-future' : ''}`}
+          style={{ '--i': day }}
           title={tooltip}
         >
           <span className="calendar-day-number">{day}</span>
-          {statusClass && !isFuture && <span className="calendar-day-indicator"></span>}
+          {statusClass && <span className="calendar-day-indicator"></span>}
         </div>
       );
     }
-    
+
     return days;
   };
 
@@ -550,298 +585,461 @@ const AttendanceSummary = ({ user }) => {
     setYear(newDate.getFullYear());
   };
 
+  const goToThisMonth = () => {
+    const now = new Date();
+    setMonth(now.getMonth() + 1);
+    setYear(now.getFullYear());
+  };
+
   const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const weekDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  const isThisMonth = month === new Date().getMonth() + 1 && year === new Date().getFullYear();
+
+  // Daily records (table + CSV), derived from the already-fetched monthly data
+  const dailyRows = useMemo(() => {
+    const todayStr = getTodayStr();
+    return [...monthlyRecords]
+      .map((r) => ({
+        date: normalizeDate(r.date),
+        status: normalizeStatus(r.status, r.checkIn, r.isApproved || r.onSite),
+        checkIn: r.checkIn,
+        checkOut: r.checkOut,
+        hours: Number(r.workingHours || 0),
+        leaveType: r.leaveType || ''
+      }))
+      .filter((r) => r.date && (r.date <= todayStr || ['LEAVE', 'HOLIDAY', 'WEEKEND'].includes(r.status)))
+      .sort((a, b) => (a.date < b.date ? 1 : -1));
+  }, [monthlyRecords]);
+
+  const filterChips = [
+    { key: 'ALL', label: 'All' },
+    { key: 'PRESENT', label: 'Present' },
+    { key: 'HALF_DAY', label: 'Half Day' },
+    { key: 'LEAVE', label: 'Leave' },
+    { key: 'ABSENT', label: 'Absent' },
+    { key: 'OFF', label: 'Weekend / Holiday' }
+  ];
+
+  const filteredRows = useMemo(() => {
+    if (statusFilter === 'ALL') return dailyRows;
+    if (statusFilter === 'OFF') return dailyRows.filter((r) => r.status === 'WEEKEND' || r.status === 'HOLIDAY');
+    return dailyRows.filter((r) => r.status === statusFilter);
+  }, [dailyRows, statusFilter]);
+
+  const exportCsv = () => {
+    if (dailyRows.length === 0) {
+      toast.error('Nothing to export', 'No attendance records for the selected month.');
+      return;
+    }
+    const header = ['Date', 'Day', 'Status', 'Leave Type', 'Check In', 'Check Out', 'Hours'];
+    const lines = filteredRows.map((r) => {
+      const d = new Date(`${r.date}T00:00:00`);
+      return [
+        r.date,
+        d.toLocaleDateString('en-US', { weekday: 'short' }),
+        (STATUS_STYLES[r.status] || STATUS_STYLES.PENDING).label,
+        r.leaveType,
+        r.checkIn ? formatClock(r.checkIn) : '',
+        r.checkOut ? formatClock(r.checkOut) : '',
+        r.hours.toFixed(1)
+      ].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',');
+    });
+    const csv = [header.join(','), ...lines].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `attendance-${year}-${String(month).padStart(2, '0')}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success('Exported', `${filteredRows.length} record${filteredRows.length === 1 ? '' : 's'} saved as CSV.`);
+  };
+
+  const offsTotal = workingStats.holidaysCount != null
+    ? (workingStats.holidaysCount + (workingStats.weeklyOffsCount ?? 0))
+    : null;
+
+  const kpis = summary ? [
+    {
+      icon: <FaCalendarAlt size={11} />,
+      label: 'Working Days',
+      color: '#4f46e5',
+      value: workingStats.scheduledWorkingDays != null ? workingStats.scheduledWorkingDays : (summary.totalWorkingDays || 0),
+      note: workingStats.elapsedWorkingDays != null ? `Elapsed: ${workingStats.elapsedWorkingDays} days` : 'Summary total'
+    },
+    {
+      icon: <FaCheckCircle size={11} />,
+      label: 'Present Days',
+      color: '#10b981',
+      value: workingStats.presentDays,
+      note: workingStats.elapsedWorkingDays > 0 ? `${attendanceRate}% of elapsed` : 'N/A'
+    },
+    { icon: <FaClock size={11} />, label: 'Half Days', color: '#f59e0b', value: workingStats.halfDays, note: 'Partial attendance' },
+    { icon: <FaTimesCircle size={11} />, label: 'Absent Days', color: '#ef4444', value: workingStats.absentDays, note: 'Elapsed unexcused' },
+    {
+      icon: <FaUmbrellaBeach size={11} />,
+      label: 'Leave Days',
+      color: '#3b82f6',
+      value: workingStats.leaveDays,
+      note: `Holidays & Offs: ${offsTotal != null ? offsTotal : 'N/A'}`
+    },
+    {
+      icon: <FaClock size={11} />,
+      label: 'Total Hours',
+      color: '#0f172a',
+      value: formatHours(workingStats.totalWorkingHours),
+      note: `Overtime: +${formatHours(workingStats.totalOvertimeHours)}h`
+    }
+  ] : [];
+
+  const legendItems = [
+    ['present-color', 'Present'],
+    ['absent-color', 'Absent'],
+    ['leave-color', 'Leave'],
+    ['weekend-color', 'Weekend'],
+    ['halfday-color', 'Half Day'],
+    ['today-color', 'Today'],
+    ['holiday-color', 'Holiday'],
+    ['future-color', 'Future Date']
+  ];
+
+  const distTotal = workingStats.presentDays + workingStats.halfDays + workingStats.leaveDays + workingStats.absentDays;
 
   return (
     <>
       <ToastContainer />
-      <div className="attendance-root">
-        {loading && (
-          <div className="emp-modal-overlay">
-            <LoadingSpinner message="Loading summary data..." />
+      <style>{ATTENDANCE_CALENDAR_SCOPED_CSS}</style>
+      <style>{LAYOUT_CSS}</style>
+      <div className="attendance-root as-page">
+        {/* Toolbar: month navigation + actions */}
+        <div className="as-card as-toolbar">
+          <div className="as-toolbar-group">
+            <button type="button" className="as-icon-btn" onClick={() => changeMonth(-1)} title="Previous month" aria-label="Previous month">
+              <FaChevronLeft size={12} />
+            </button>
+            <select
+              value={month}
+              onChange={(e) => setMonth(parseInt(e.target.value))}
+              className="as-select"
+              aria-label="Month"
+            >
+              {Array.from({ length: 12 }, (_, i) => (
+                <option key={i + 1} value={i + 1}>
+                  {new Date(2000, i, 1).toLocaleString('default', { month: 'long' })}
+                </option>
+              ))}
+            </select>
+            <select
+              value={year}
+              onChange={(e) => setYear(parseInt(e.target.value))}
+              className="as-select"
+              aria-label="Year"
+            >
+              {years.map(y => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+            <button type="button" className="as-icon-btn" onClick={() => changeMonth(1)} title="Next month" aria-label="Next month">
+              <FaChevronRight size={12} />
+            </button>
+            {!isThisMonth && (
+              <button type="button" className="as-btn" onClick={goToThisMonth}>
+                This month
+              </button>
+            )}
+          </div>
+
+          <div className="as-toolbar-group">
+            {(assignedShift || shiftLoaded) && (
+              <span
+                className="as-shift-chip"
+                style={{
+                  background: assignedShift ? '#eff6ff' : '#f8fafc',
+                  color: assignedShift ? '#1d4ed8' : '#64748b',
+                  border: `1px solid ${assignedShift ? '#bfdbfe' : '#e2e8f0'}`
+                }}
+              >
+                <span className="as-shift-dot" style={{ background: assignedShift ? '#2563eb' : '#94a3b8' }} />
+                Shift:{' '}
+                {assignedShift
+                  ? `${assignedShift.name} (${format12Hour(assignedShift.startTime)} – ${format12Hour(assignedShift.endTime)})`
+                  : 'Not Assigned'}
+              </span>
+            )}
+            <button type="button" className="as-btn" onClick={exportCsv} disabled={loading || dailyRows.length === 0}>
+              <FaDownload size={12} />
+              Export CSV
+            </button>
+            <button type="button" className="as-btn as-btn-primary" onClick={fetchSummaryAndCalendar} disabled={loading}>
+              <FaSyncAlt size={12} className={loading ? 'as-spin' : ''} />
+              {loading ? 'Loading...' : 'Refresh'}
+            </button>
+          </div>
+        </div>
+
+        {apiError && (
+          <div className="as-error">
+            <span style={{ fontSize: '13px', fontWeight: '500' }}>{apiError}</span>
+            <button type="button" onClick={fetchSummaryAndCalendar} style={{ padding: '6px 14px', borderRadius: '8px', border: '1px solid #fca5a5', background: '#fff', color: '#b91c1c', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}>
+              Retry
+            </button>
           </div>
         )}
 
-        <div className="attendance-header">
-          <h1>Attendance Summary</h1>
-          <p>Monthly overview and performance metrics</p>
-        </div>
-
-        {/* Filter Card */}
-        <div className="filter-card">
-          <div className="filter-group">
-            <div className="filter-item">
-              <label>Month</label>
-              <select
-                value={month}
-                onChange={(e) => setMonth(parseInt(e.target.value))}
-                className="filter-select"
-              >
-                {Array.from({ length: 12 }, (_, i) => (
-                  <option key={i + 1} value={i + 1}>
-                    {new Date(2000, i, 1).toLocaleString('default', { month: 'long' })}
-                  </option>
-                ))}
-              </select>
-            </div>
-            
-            <div className="filter-item">
-              <label>Year</label>
-              <select
-                value={year}
-                onChange={(e) => setYear(parseInt(e.target.value))}
-                className="filter-select"
-              >
-                {years.map(y => (
-                  <option key={y} value={y}>{y}</option>
-                ))}
-              </select>
-            </div>
-            
-            <div className="filter-item">
-              <button onClick={fetchSummary} className="refresh-btn" disabled={loading}>
-                <FaCalendarAlt size={14} />
-                {loading ? 'Loading...' : 'Generate'}
-              </button>
+        {loading && !summary ? (
+          <div className="as-hero">
+            <div className="attendance-skeleton" style={{ height: '320px' }} />
+            <div className="as-kpis">
+              {[1, 2, 3, 4, 5, 6].map((idx) => (
+                <div key={idx} className="attendance-skeleton" style={{ height: '104px' }} />
+              ))}
             </div>
           </div>
-        </div>
-
-        {summary ? (
+        ) : summary ? (
           <>
-            {/* Rating Card */}
-            {/* <div className="card-modern" style={{ 
-              background: rating.bg, 
-              marginBottom: '24px',
-              border: `1px solid ${rating.color}`
-            }}>
-              <div style={{ padding: '20px 24px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '20px' }}>
-                  <div>
-                    <p style={{ color: rating.color, marginBottom: '4px', fontSize: '13px', fontWeight: '500' }}>
-                      Attendance Rating
-                    </p>
-                    <h2 style={{ fontSize: '40px', fontWeight: '700', marginBottom: '2px', color: rating.color }}>
-                      {attendanceRate}%
-                    </h2>
-                    <p style={{ color: rating.color, fontWeight: '500', fontSize: '14px' }}>{rating.text}</p>
+            {/* Hero: attendance rate + KPI tiles */}
+            <div className="as-hero">
+              <div className="as-card as-rate">
+                <div className="as-rate-top">
+                  <h3 className="as-h3">Attendance rate — {monthNames[currentMonth.getMonth()]}</h3>
+                  <span className="as-rating" style={{ background: rating.bg, color: rating.color }}>{rating.text}</span>
+                </div>
+
+                <div className="as-ring">
+                  {distTotal > 0 ? (
+                    <>
+                      <Doughnut
+                        data={summaryStatusChartData}
+                        options={{
+                          responsive: true,
+                          maintainAspectRatio: false,
+                          cutout: '68%',
+                          plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } } }
+                        }}
+                      />
+                      <div className="as-ring-center">
+                        <strong>{attendanceRate}%</strong>
+                        <span>of elapsed days</span>
+                      </div>
+                    </>
+                  ) : (
+                    <span style={{ fontSize: '12px', color: '#64748b' }}>No elapsed attendance data yet</span>
+                  )}
+                </div>
+
+                <div className="as-bar-track" aria-hidden="true">
+                  <div className="as-bar-fill" style={{ width: `${Math.min(100, Number(attendanceRate) || 0)}%`, background: rating.color }} />
+                </div>
+
+                {workingStats.presentDays > 0 && (
+                  <div className="as-meta">
+                    <span>Average hours / elapsed working day</span>
+                    <strong>
+                      {workingStats.elapsedWorkingDays > 0
+                        ? (workingStats.totalWorkingHours / workingStats.elapsedWorkingDays).toFixed(1)
+                        : '0.0'} hours
+                    </strong>
                   </div>
-                  <div style={{
-                    width: '70px',
-                    height: '70px',
-                    background: rating.color,
-                    borderRadius: '50%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    opacity: 0.9
-                  }}>
-                    <FaTrophy size={32} color="white" />
-                  </div>
-                </div>
-              </div>
-            </div> */}
+                )}
 
-            {/* Stats Grid - 6 cards */}
-            <div className="summary-grid" style={{ 
-              display: 'grid', 
-              gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', 
-              gap: '16px',
-              marginBottom: '24px'
-            }}>
-              <div className="stat-card attendance-stat" style={{ padding: '16px' }}>
-                <div className="stat-label" style={{ fontSize: '11px' }}>
-                  <FaCalendarAlt size={11} style={{ marginRight: '4px' }} />
-                  Total Working Days
-                </div>
-                <div className="stat-value total" style={{ fontSize: '28px' }}>{summary.totalWorkingDays || 0}</div>
-                <div className="stat-trend" style={{ fontSize: '10px' }}>Days in month</div>
-              </div>
-              
-              <div className="stat-card attendance-stat" style={{ padding: '16px' }}>
-                <div className="stat-label" style={{ fontSize: '11px' }}>
-                  <FaCheckCircle size={11} style={{ marginRight: '4px' }} />
-                  Present Days
-                </div>
-                <div className="stat-value present" style={{ fontSize: '28px' }}>{summary.presentDays || 0}</div>
-                <div className="stat-trend" style={{ fontSize: '10px' }}>
-                  {summary.totalWorkingDays > 0 ? ((summary.presentDays / summary.totalWorkingDays) * 100).toFixed(1) : 0}% of total
-                </div>
-              </div>
-
-              <div className="stat-card attendance-stat" style={{ padding: '16px' }}>
-                <div className="stat-label" style={{ fontSize: '11px' }}>
-                  <FaClock size={11} style={{ marginRight: '4px' }} />
-                  Half Days
-                </div>
-                <div className="stat-value late" style={{ fontSize: '28px' }}>{summary.halfDays || 0}</div>
-                <div className="stat-trend" style={{ fontSize: '10px' }}>Partial attendance</div>
-              </div>
-              
-              <div className="stat-card attendance-stat" style={{ padding: '16px' }}>
-                <div className="stat-label" style={{ fontSize: '11px' }}>
-                  <FaTimesCircle size={11} style={{ marginRight: '4px' }} />
-                  Absent Days
-                </div>
-                <div className="stat-value absent" style={{ fontSize: '28px' }}>{summary.absentDays || 0}</div>
-                <div className="stat-trend" style={{ fontSize: '10px' }}>No attendance</div>
-              </div>
-
-              <div className="stat-card attendance-stat" style={{ padding: '16px' }}>
-                <div className="stat-label" style={{ fontSize: '11px' }}>
-                  <FaUmbrellaBeach size={11} style={{ marginRight: '4px' }} />
-                  Leave Days
-                </div>
-                <div className="stat-value" style={{ fontSize: '28px', color: '#8b5cf6' }}>{summary.leaveDays || 0}</div>
-                <div className="stat-trend" style={{ fontSize: '10px' }}>Approved leaves</div>
-              </div>
-
-              <div className="stat-card attendance-stat" style={{ padding: '16px' }}>
-                <div className="stat-label" style={{ fontSize: '11px' }}>
-                  <FaClock size={11} style={{ marginRight: '4px' }} />
-                  Total Hours
-                </div>
-                <div className="stat-value hours" style={{ fontSize: '28px' }}>{formatHours(summary.totalWorkingHours)}</div>
-                <div className="stat-trend" style={{ fontSize: '10px' }}>Hours worked</div>
-              </div>
-            </div>
-
-            {/* Modern Calendar Component */}
-            <div className="attendance-table-card" style={{ overflow: 'visible', marginBottom: '24px' }}>
-              <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
-                <div>
-                  <h3 style={{ fontSize: '16px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                    Attendance Calendar
-                  </h3>
-                  <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                    {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}
+                {summary.absentDays > 0 && (
+                  <p className="as-note" style={{ background: '#fef2f2', color: '#dc2626' }}>
+                    ⚠️ You were absent for {summary.absentDays} day{summary.absentDays > 1 ? 's' : ''} this month.
+                    {summary.absentDays > 3 && ' Consider improving your attendance.'}
                   </p>
-                </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <button onClick={() => changeMonth(-1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }}>
-                    <FaChevronLeft size={12} />
-                  </button>
-                  <button onClick={() => changeMonth(1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }}>
-                    <FaChevronRight size={12} />
-                  </button>
-                </div>
+                )}
+
+                {summary.leaveDays > 0 && (
+                  <p className="as-note" style={{ background: '#f3e8ff', color: '#7c3aed' }}>
+                    📅 You took {summary.leaveDays} day{summary.leaveDays > 1 ? 's' : ''} of leave this month.
+                  </p>
+                )}
               </div>
-              
-              <div style={{ padding: '20px' }}>
-                <div className="calendar-grid">
-                  {weekDays.map(day => (
-                    <div key={day} className="calendar-weekday" style={{ fontSize: '13px', padding: '8px' }}>{day}</div>
-                  ))}
-                  {renderCalendar()}
-                </div>
-                
-                {/* Legend */}
-                <div className="calendar-legend" style={{ gap: '12px', paddingTop: '16px' }}>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color present-color"></span>
-                    <span>Present</span>
+
+              <div className="as-kpis">
+                {kpis.map((k) => (
+                  <div key={k.label} className="as-kpi" style={{ borderTopColor: k.color }}>
+                    <div className="as-kpi-label">{k.icon}{k.label}</div>
+                    <div className="as-kpi-value" style={{ color: k.color }}>{k.value}</div>
+                    <div className="as-kpi-note">{k.note}</div>
                   </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color absent-color"></span>
-                    <span>Absent</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color leave-color"></span>
-                    <span>Leave</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color weekend-color"></span>
-                    <span>Weekend</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color halfday-color"></span>
-                    <span>Half Day</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color today-color"></span>
-                    <span>Today</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color holiday-color"></span>
-                    <span>Holiday</span>
-                  </div>
-                  <div className="legend-item" style={{ fontSize: '12px' }}>
-                    <span className="legend-color future-color"></span>
-                    <span>Future Date</span>
-                  </div>
-                </div>
+                ))}
               </div>
             </div>
 
-            {/* Performance Insights */}
-            <div className="card-modern">
-              <div style={{ padding: '20px' }}>
-                <h3 style={{ fontSize: '16px', fontWeight: '600', marginBottom: '16px', color: 'var(--text-primary)' }}>
-                  Performance Insights
-                </h3>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                    <span style={{ color: 'var(--text-muted)', fontSize: '14px' }}>Attendance Rate</span>
-                    <div style={{ flex: 1, maxWidth: '300px', marginLeft: 'auto' }}>
-                      <div style={{ 
-                        background: '#e5e7eb', 
-                        borderRadius: '10px', 
-                        height: '8px', 
-                        overflow: 'hidden'
-                      }}>
-                        <div style={{ 
-                          width: `${attendanceRate}%`, 
-                          background: rating.color, 
-                          height: '100%', 
-                          borderRadius: '10px',
-                          transition: 'width 0.3s ease'
-                        }} />
+            {/* Three boxes in one place: click a box to open its panel below */}
+            <div className="as-toggles">
+              <button
+                type="button"
+                className={`as-toggle ${breakdownOpen ? 'is-open' : ''}`}
+                onClick={() => {
+                  panelToScrollRef.current = breakdownOpen ? null : breakdownPanelRef;
+                  setBreakdownOpen(!breakdownOpen);
+                }}
+                aria-expanded={breakdownOpen}
+              >
+                <span className="as-toggle-main">
+                  <span className="as-toggle-ico"><FaChartPie size={16} /></span>
+                  <span className="as-toggle-text">
+                    <strong>Working Days Comparison</strong>
+                    <small>Scheduled {workingStats.scheduledWorkingDays ?? summary.totalWorkingDays ?? 0} • Present {workingStats.presentDays}</small>
+                  </span>
+                </span>
+                <span className="as-chev"><FaChevronDown size={13} /></span>
+              </button>
+
+              <button
+                type="button"
+                className={`as-toggle ${calendarOpen ? 'is-open' : ''}`}
+                onClick={() => {
+                  panelToScrollRef.current = calendarOpen ? null : calendarPanelRef;
+                  setCalendarOpen(!calendarOpen);
+                }}
+                aria-expanded={calendarOpen}
+              >
+                <span className="as-toggle-main">
+                  <span className="as-toggle-ico"><FaCalendarAlt size={16} /></span>
+                  <span className="as-toggle-text">
+                    <strong>Attendance Calendar</strong>
+                    <small>{monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}</small>
+                  </span>
+                </span>
+                <span className="as-chev"><FaChevronDown size={13} /></span>
+              </button>
+
+              <button
+                type="button"
+                className={`as-toggle ${recordsOpen ? 'is-open' : ''}`}
+                onClick={() => {
+                  panelToScrollRef.current = recordsOpen ? null : recordsPanelRef;
+                  setRecordsOpen(!recordsOpen);
+                }}
+                aria-expanded={recordsOpen}
+              >
+                <span className="as-toggle-main">
+                  <span className="as-toggle-ico"><FaClock size={16} /></span>
+                  <span className="as-toggle-text">
+                    <strong>Daily Records</strong>
+                    <small>{dailyRows.length} record{dailyRows.length === 1 ? '' : 's'} this month</small>
+                  </span>
+                </span>
+                <span className="as-chev"><FaChevronDown size={13} /></span>
+              </button>
+            </div>
+
+            {/* Panels open below the boxes. Chart + calendar share a row when both are open. */}
+            {(breakdownOpen || calendarOpen || recordsOpen) && (
+              <div className="as-panels">
+                {breakdownOpen && (
+                  <div ref={breakdownPanelRef} className={`as-card as-panel ${calendarOpen ? '' : 'as-span-all'}`}>
+                    <div className="as-panel-head">
+                      <h3 className="as-h3">Working days comparison — {monthNames[currentMonth.getMonth()]}</h3>
+                    </div>
+                    <div className="as-panel-chart">
+                      <Bar
+                        key={`bar-${year}-${month}`}
+                        data={summaryBreakdownChartData}
+                        options={{
+                          responsive: true,
+                          maintainAspectRatio: false,
+                          animation: { duration: 1100, easing: 'easeOutQuart', delay: (ctx) => (ctx.type === 'data' ? ctx.dataIndex * 90 : 0) },
+                          plugins: { legend: { display: false } },
+                          scales: { y: { beginAtZero: true, ticks: { stepSize: 2, precision: 0 } } }
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {calendarOpen && (
+                  <div ref={calendarPanelRef} className={`as-card as-panel attendance-table-card ${breakdownOpen ? '' : 'as-span-all'}`}>
+                    <div className="as-panel-head">
+                      <h3 className="as-h3">Attendance calendar — {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}</h3>
+                    </div>
+
+                    <div className="calendar-grid as-cal-grid-anim" key={`cal-${year}-${month}`}>
+                      {weekDays.map(day => (
+                        <div key={day} className="calendar-weekday" style={{ fontSize: '13px', padding: '8px' }}>{day}</div>
+                      ))}
+                      {renderCalendar()}
+                    </div>
+
+                    {/* Legend */}
+                    <div className="calendar-legend" style={{ gap: '12px', paddingTop: '16px' }}>
+                      {legendItems.map(([cls, label]) => (
+                        <div key={cls} className="legend-item" style={{ fontSize: '12px' }}>
+                          <span className={`legend-color ${cls}`}></span>
+                          <span>{label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {recordsOpen && (
+                  <div ref={recordsPanelRef} className="as-card as-panel as-span-all">
+                    <div className="as-records-head">
+                      <h3 className="as-h3">Daily records — {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}</h3>
+                      <div className="as-chips" role="tablist" aria-label="Filter by status">
+                        {filterChips.map((chip) => (
+                          <button
+                            key={chip.key}
+                            type="button"
+                            className={`as-chip ${statusFilter === chip.key ? 'is-active' : ''}`}
+                            onClick={() => setStatusFilter(chip.key)}
+                          >
+                            {chip.label}
+                          </button>
+                        ))}
                       </div>
                     </div>
-                    <span style={{ fontWeight: '600', color: rating.color }}>{attendanceRate}%</span>
+
+                    {filteredRows.length === 0 ? (
+                      <div className="as-empty-rows">No records match this filter for the selected month.</div>
+                    ) : (
+                      <div className="as-table-wrap">
+                        <table className="as-table">
+                          <thead>
+                            <tr>
+                              <th>Date</th>
+                              <th>Status</th>
+                              <th>Check in</th>
+                              <th>Check out</th>
+                              <th>Hours</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredRows.map((r) => {
+                              const st = STATUS_STYLES[r.status] || STATUS_STYLES.PENDING;
+                              const d = new Date(`${r.date}T00:00:00`);
+                              return (
+                                <tr key={r.date} className={r.date === getTodayStr() ? 'is-today' : ''}>
+                                  <td>
+                                    <strong>{d.toLocaleDateString('en-US', { day: '2-digit', month: 'short' })}</strong>
+                                    <span style={{ color: '#94a3b8', marginLeft: '8px' }}>{d.toLocaleDateString('en-US', { weekday: 'short' })}</span>
+                                  </td>
+                                  <td>
+                                    <span className="as-status" style={{ background: st.bg, color: st.color }}>
+                                      {st.label}{r.status === 'LEAVE' && r.leaveType ? ` (${r.leaveType})` : ''}
+                                    </span>
+                                  </td>
+                                  <td>{r.checkIn ? formatClock(r.checkIn) : '--:--'}</td>
+                                  <td>{r.checkOut ? formatClock(r.checkOut) : '--:--'}</td>
+                                  <td>{r.hours > 0 ? `${r.hours.toFixed(1)}h` : '--'}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
-                  
-                  {summary.presentDays > 0 && (
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                      <span style={{ color: 'var(--text-muted)', fontSize: '14px' }}>Average Hours/Day</span>
-                      <span style={{ fontWeight: '600', color: 'var(--text-primary)' }}>
-                        {summary.totalWorkingDays > 0 
-                          ? (summary.totalWorkingHours / summary.totalWorkingDays).toFixed(1) 
-                          : '0.0'} hours
-                      </span>
-                    </div>
-                  )}
-                  
-                  {summary.absentDays > 0 && (
-                    <div style={{ 
-                      background: '#fef2f2', 
-                      padding: '12px', 
-                      borderRadius: '12px',
-                      marginTop: '8px'
-                    }}>
-                      <p style={{ fontSize: '13px', color: '#dc2626', margin: 0 }}>
-                        ⚠️ You were absent for {summary.absentDays} day{summary.absentDays > 1 ? 's' : ''} this month.
-                        {summary.absentDays > 3 && " Consider improving your attendance."}
-                      </p>
-                    </div>
-                  )}
-                  
-                  {summary.leaveDays > 0 && (
-                    <div style={{ 
-                      background: '#f3e8ff', 
-                      padding: '12px', 
-                      borderRadius: '12px',
-                      marginTop: '8px'
-                    }}>
-                      <p style={{ fontSize: '13px', color: '#7c3aed', margin: 0 }}>
-                        📅 You took {summary.leaveDays} day{summary.leaveDays > 1 ? 's' : ''} of leave this month.
-                      </p>
-                    </div>
-                  )}
-                </div>
+                )}
               </div>
-            </div>
+            )}
           </>
         ) : (
           <div className="attendance-empty">

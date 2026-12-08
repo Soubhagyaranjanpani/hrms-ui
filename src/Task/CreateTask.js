@@ -61,6 +61,7 @@ const normalizeAssigneeList = (raw, refById = new Map()) => {
         emp.branchName ??
         (typeof emp.branch === 'object' ? emp.branch?.name : emp.branch) ??
         ref.branchName,
+      isBackendAssignee: true,
     });
   });
   return [...dedup.values()];

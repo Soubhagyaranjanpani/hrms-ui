@@ -14,7 +14,8 @@ export const getTokenClaims = () => {
     const token = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
     if (!token || !token.includes('.')) return {};
     const base64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    return JSON.parse(atob(base64)) || {};
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    return JSON.parse(atob(padded)) || {};
   } catch {
     return {};
   }
@@ -72,6 +73,7 @@ export const collectMyIds = (currentUser, myRecord) => {
 };
 
 export const findMyEmployeeRecord = (list, currentUser) => {
+  if (!Array.isArray(list) || list.length === 0) return undefined;
   const claims = getTokenClaims();
   const myId = getMyId(currentUser);
   const idCandidates = new Set(
@@ -104,6 +106,7 @@ export const findMyEmployeeRecord = (list, currentUser) => {
   );
 
   return list.find(e => {
+    if (!e || typeof e !== 'object') return false;
     const eIds = [e.id, e.employeeId, e.userId].filter(v => v != null).map(String);
     if (eIds.some(id => idCandidates.has(id))) return true;
     if (myEmail && norm(e.email || e.officialEmail || e.personalEmail) === myEmail) return true;
@@ -203,10 +206,6 @@ export const scopeEmployeesForRole = (employees, user, departments = [], options
     currentUser,
     myIds,
     myName,
-    myBranchId,
-    myBranchName,
-    myDeptId,
-    myDeptName,
   } = getMyOrgScope(list, user, referenceEmployees);
   const userRole = getNormalizedRole(currentUser);
 
@@ -222,53 +221,27 @@ export const scopeEmployeesForRole = (employees, user, departments = [], options
     });
   }
 
-  // Exclude self and non-Employee roles (Admin / Manager / Hr)
+  // Exclude self and unauthorized higher roles
   const scoped = list.filter(emp => {
+    if (!emp || typeof emp !== 'object') return false;
     const eIds = [emp.id, emp.employeeId, emp.userId].filter(v => v != null).map(String);
     if (eIds.some(id => myIds.has(id))) return false;
     if (myName && norm(cleanPersonName(emp.name)) === myName) return false;
     const empRole = emp.roleName || emp.role;
-    if (empRole && normalizeRole(empRole) !== 'Employee') return false;
+    const normalizedEmpRole = empRole ? normalizeRole(empRole) : null;
+    if (userRole === 'Hr') {
+      // HR can assign tasks to Managers and review Employees
+      if (normalizedEmpRole && normalizedEmpRole !== 'Employee' && normalizedEmpRole !== 'Manager') return false;
+      return true;
+    }
+    if (normalizedEmpRole && normalizedEmpRole !== 'Employee') return false;
     return true;
   });
 
-  const matchesDept = (emp) => {
-    const empDeptId = emp.departmentId ?? emp.department?.id ?? null;
-    const empDeptName =
-      emp.departmentName ??
-      (typeof emp.department === 'string' ? emp.department : emp.department?.name) ??
-      null;
-    if (myDeptId != null && empDeptId != null) return String(empDeptId) === String(myDeptId);
-    if (myDeptName && empDeptName && norm(empDeptName) === norm(myDeptName)) {
-      const empHasBranch = emp.branchId != null || emp.branch?.id != null || Boolean(emp.branchName);
-      if ((myBranchId != null || myBranchName) && empHasBranch) {
-        return matchesBranch(emp);
-      }
-      return true;
-    }
-    return false;
-  };
-
-  const matchesBranch = (emp) => {
-    const empBranchId = emp.branchId ?? emp.branch?.id ?? null;
-    const empBranchName =
-      emp.branchName ??
-      (typeof emp.branch === 'string' ? emp.branch : emp.branch?.name) ??
-      null;
-    if (myBranchId != null) {
-      if (empBranchId != null) return String(empBranchId) === String(myBranchId);
-      if (departments.length > 0) {
-        const empDeptId = emp.departmentId ?? emp.department?.id;
-        const branchDeptIds = new Set(
-          departments.filter(d => String(d.branchId) === String(myBranchId)).map(d => String(d.id))
-        );
-        if (empDeptId != null) return branchDeptIds.has(String(empDeptId));
-      }
-    }
-    if (myBranchName && empBranchName) {
-      return norm(empBranchName) === norm(myBranchName);
-    }
-    return false;
+  const isBackendVerifiedAssignee = (emp) => {
+    if (emp?.isBackendAssignee) return true;
+    const ref = emp?.id != null ? refById.get(String(emp.id)) : null;
+    return Boolean(ref?.isBackendAssignee);
   };
 
   const isDirectManagerMatch = (emp) => {
@@ -279,38 +252,20 @@ export const scopeEmployeesForRole = (employees, user, departments = [], options
     return false;
   };
 
-  const hasExplicitOtherManager = (emp) => {
-    const mId = getManagerId(emp);
-    if (mId != null && myIds.size > 0 && !myIds.has(String(mId))) return true;
-    const mName = getManagerName(emp);
-    if (mName && myName && mName !== myName) return true;
-    return false;
-  };
-
   if (userRole === 'Manager') {
-    const directMatches = scoped.filter(isDirectManagerMatch);
-    const deptOrBranchMatches =
-      myDeptId != null || myDeptName
-        ? scoped.filter(emp => !hasExplicitOtherManager(emp) && matchesDept(emp))
-        : myBranchId != null || myBranchName
-          ? scoped.filter(emp => !hasExplicitOtherManager(emp) && matchesBranch(emp))
-          : [];
-
-    if (directMatches.length > 0 || deptOrBranchMatches.length > 0) {
-      const merged = new Map();
-      [...directMatches, ...deptOrBranchMatches].forEach((emp, idx) => {
-        const key = emp?.id != null ? String(emp.id) : `idx-${idx}`;
-        merged.set(key, emp);
-      });
-      return [...merged.values()];
+    const verifiedDirectMatches = scoped.filter(
+      emp => isDirectManagerMatch(emp) || isBackendVerifiedAssignee(emp)
+    );
+    if (verifiedDirectMatches.length > 0) {
+      return verifiedDirectMatches;
     }
-    if (myDeptId != null || myDeptName || myBranchId != null || myBranchName) {
-      return [];
-    }
-    return failClosed ? [] : scoped;
+    return failClosed ? [] : [];
   }
 
   if (userRole === 'Hr') {
+    const backendAssignees = scoped.filter(isBackendVerifiedAssignee);
+    if (backendAssignees.length > 0) return backendAssignees;
+
     const hrMatches = scoped.filter(emp => {
       const hId = getHrId(emp);
       return hId != null && myIds.size > 0 && myIds.has(String(hId));
@@ -320,12 +275,6 @@ export const scopeEmployeesForRole = (employees, user, departments = [], options
     const mgrMatches = scoped.filter(isDirectManagerMatch);
     if (mgrMatches.length > 0) return mgrMatches;
 
-    if (myDeptId != null || myDeptName) {
-      return scoped.filter(matchesDept);
-    }
-    if (myBranchId != null || myBranchName) {
-      return scoped.filter(matchesBranch);
-    }
     return failClosed ? [] : scoped;
   }
 
@@ -341,23 +290,27 @@ export const fetchScopedEmployeesPool = async (user, options = {}) => {
   const headers = getAuthHeaders();
 
   const [empRes, assigneesRes, deptRes, dropdownRes] = await Promise.all([
-    fetch(`${API_ENDPOINTS.GET_EMPLOYEES}?page=0&size=200`, { headers }).catch(() => null),
+    fetch(`${API_ENDPOINTS.GET_EMPLOYEES}?page=0&size=200`, { headers }).catch(err => ({ ok: false, status: 0, error: err?.message || 'Network error' })),
     includeAssigneesMeta
-      ? fetch(API_ENDPOINTS.GET_TASK_ASSIGNEES, { headers }).catch(() => null)
+      ? fetch(API_ENDPOINTS.GET_TASK_ASSIGNEES, { headers }).catch(err => ({ ok: false, status: 0, error: err?.message || 'Network error' }))
       : Promise.resolve(null),
     includeAssigneesMeta
-      ? fetch(API_ENDPOINTS.GET_ACTIVE_DEPARTMENTS, { headers }).catch(() => null)
+      ? fetch(API_ENDPOINTS.GET_ACTIVE_DEPARTMENTS, { headers }).catch(err => ({ ok: false, status: 0, error: err?.message || 'Network error' }))
       : Promise.resolve(null),
-    API_ENDPOINTS.EMPLOYEE_DROPDOWN
-      ? fetch(API_ENDPOINTS.EMPLOYEE_DROPDOWN, { headers }).catch(() => null)
-      : Promise.resolve(null),
+    // Backend EmployeeController does not implement GET /api/employees/dropdown (causes 401/CORS on /error forward)
+    Promise.resolve(null),
   ]);
 
+  const errors = [];
+  if (empRes && !empRes.ok) errors.push(`GET_EMPLOYEES failed (${empRes.status || 'network'})`);
+  if (assigneesRes && !assigneesRes.ok) errors.push(`GET_TASK_ASSIGNEES failed (${assigneesRes.status || 'network'})`);
+  if (deptRes && !deptRes.ok) errors.push(`GET_ACTIVE_DEPARTMENTS failed (${deptRes.status || 'network'})`);
+
   const [empJson, assigneesJson, deptJson, dropdownJson] = await Promise.all([
-    empRes && empRes.ok ? empRes.json().catch(() => null) : Promise.resolve(null),
-    assigneesRes && assigneesRes.ok ? assigneesRes.json().catch(() => null) : Promise.resolve(null),
-    deptRes && deptRes.ok ? deptRes.json().catch(() => null) : Promise.resolve(null),
-    dropdownRes && dropdownRes.ok ? dropdownRes.json().catch(() => null) : Promise.resolve(null),
+    empRes && empRes.ok && typeof empRes.json === 'function' ? empRes.json().catch(() => null) : Promise.resolve(null),
+    assigneesRes && assigneesRes.ok && typeof assigneesRes.json === 'function' ? assigneesRes.json().catch(() => null) : Promise.resolve(null),
+    deptRes && deptRes.ok && typeof deptRes.json === 'function' ? deptRes.json().catch(() => null) : Promise.resolve(null),
+    dropdownRes && dropdownRes.ok && typeof dropdownRes.json === 'function' ? dropdownRes.json().catch(() => null) : Promise.resolve(null),
   ]);
 
   const byId = new Map();
@@ -387,6 +340,7 @@ export const fetchScopedEmployeesPool = async (user, options = {}) => {
       reportingManagerName: emp.reportingManagerName ?? prev.reportingManagerName,
       managerName: emp.managerName ?? prev.managerName,
       hrId: emp.hrId ?? prev.hrId,
+      isBackendAssignee: Boolean(emp.isBackendAssignee || prev.isBackendAssignee),
     });
   };
 
@@ -437,10 +391,11 @@ export const fetchScopedEmployeesPool = async (user, options = {}) => {
             departmentName: emp.departmentName ?? group.departmentName,
             branchId: emp.branchId ?? group.branchId,
             branchName: emp.branchName ?? group.branchName,
+            isBackendAssignee: true,
           })
         );
       } else {
-        mergeEmployee(group);
+        mergeEmployee({ ...group, isBackendAssignee: true });
       }
     });
   }
@@ -458,6 +413,7 @@ export const fetchScopedEmployeesPool = async (user, options = {}) => {
     rawEmployees,
     scopedEmployees,
     departments,
+    error: errors.length > 0 ? errors.join('; ') : null,
   };
 };
 
@@ -467,8 +423,8 @@ export const isTaskAssignedToIds = (task, myIds, myNameLower = '') => {
     task.assignedToId ??
     task.assigneeId ??
     (typeof task.assignedTo === 'object' ? task.assignedTo?.id : null);
-  if (assignedToId != null && myIds?.size > 0 && myIds.has(String(assignedToId))) {
-    return true;
+  if (assignedToId != null && myIds?.size > 0) {
+    return myIds.has(String(assignedToId));
   }
   const assignedToName = norm(cleanPersonName(task.assignedTo));
   if (myNameLower && assignedToName && assignedToName === norm(myNameLower)) {
@@ -483,8 +439,8 @@ export const isTaskCreatedByIds = (task, myIds, myNameLower = '') => {
     task.assignedById ??
     task.createdById ??
     (typeof task.assignedBy === 'object' ? task.assignedBy?.id : null);
-  if (assignedById != null && myIds?.size > 0 && myIds.has(String(assignedById))) {
-    return true;
+  if (assignedById != null && myIds?.size > 0) {
+    return myIds.has(String(assignedById));
   }
   const assignedByName = norm(cleanPersonName(task.assignedBy));
   if (myNameLower && assignedByName && assignedByName === norm(myNameLower)) {
@@ -557,16 +513,17 @@ export const scopeTasksForCurrentUser = (
   const userRole = getNormalizedRole(currentUser);
   if (userRole === 'Admin') return raw;
 
-  const { myIds, myName, myDeptId, myDeptName, myBranchId, myBranchName } =
+  const { myIds, myName } =
     getMyOrgScope(scopedEmployees, currentUser);
 
   if (userRole === 'Employee') {
     const out = [];
     const seen = new Set();
     raw.forEach(t => {
+      if (!t || t.id == null) return;
       const assignedDirectly = isTaskAssignedToIds(t, myIds, myName);
       const mySubs = Array.isArray(t.subtasks)
-        ? t.subtasks.filter(st => isTaskAssignedToIds(st, myIds, myName))
+        ? t.subtasks.filter(st => st && isTaskAssignedToIds(st, myIds, myName))
         : [];
       if (assignedDirectly) {
         if (!seen.has(String(t.id))) {
@@ -575,7 +532,7 @@ export const scopeTasksForCurrentUser = (
         }
       } else if (mySubs.length > 0) {
         mySubs.forEach(st => {
-          if (!seen.has(String(st.id))) {
+          if (st.id != null && !seen.has(String(st.id))) {
             seen.add(String(st.id));
             out.push({ ...st, parentTaskId: st.parentTaskId ?? st.parentId ?? t.id });
           }
@@ -586,44 +543,22 @@ export const scopeTasksForCurrentUser = (
   }
 
   const teamIds = new Set();
-  const teamNames = new Set();
   (Array.isArray(scopedEmployees) ? scopedEmployees : []).forEach(e => {
+    if (!e) return;
     [e.id, e.employeeId, e.userId].forEach(id => {
       if (id != null && String(id).trim() !== '') teamIds.add(String(id));
     });
-    const n = norm(cleanPersonName(e.name));
-    if (n) teamNames.add(n);
   });
 
-  const { poolLoaded = false } = options;
-
   const isAuthorizedTask = (t) => {
+    if (!t) return false;
     if (isTaskCreatedByIds(t, myIds, myName)) return true;
     if (isTaskAssignedToIds(t, myIds, myName)) return true;
 
     const assignedToId =
       t.assignedToId ?? t.assigneeId ?? (typeof t.assignedTo === 'object' ? t.assignedTo?.id : null);
-    const assignedToName = norm(cleanPersonName(t.assignedTo));
 
     if (assignedToId != null && teamIds.has(String(assignedToId))) return true;
-    if (assignedToName && teamNames.has(assignedToName)) return true;
-
-    if (!poolLoaded && teamIds.size === 0) {
-      const dId = t.departmentId ?? (typeof t.department === 'object' ? t.department?.id : null);
-      const dName = norm(
-        t.departmentName ||
-          (typeof t.department === 'object' ? t.department?.name : typeof t.department === 'string' && isNaN(Number(t.department)) ? t.department : '')
-      );
-      if (myDeptId != null && dId != null) return String(dId) === String(myDeptId);
-      if (myDeptName && dName) return dName === norm(myDeptName);
-      const bId = t.branchId ?? (typeof t.branch === 'object' ? t.branch?.id : null);
-      const bName = norm(
-        t.branchName ||
-          (typeof t.branch === 'object' ? t.branch?.name : typeof t.branch === 'string' && isNaN(Number(t.branch)) ? t.branch : '')
-      );
-      if (myBranchId != null && bId != null) return String(bId) === String(myBranchId);
-      if (myBranchName && bName) return bName === norm(myBranchName);
-    }
 
     return false;
   };

@@ -72,7 +72,9 @@ export const getNormalizedRole = (currentUser) => {
     const token = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
     if (token && token.includes('.')) {
       try {
-        const payload = JSON.parse(atob(token.split('.')[1]));
+        const base64Url = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64Url.padEnd(base64Url.length + ((4 - (base64Url.length % 4)) % 4), '=');
+        const payload = JSON.parse(atob(padded));
         const tokenRole =
           payload.role ||
           payload.roles ||

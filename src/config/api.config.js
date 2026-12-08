@@ -61,6 +61,9 @@ export const API_ENDPOINTS = {
   GET_ALL_POLICIES:
     `${BASE_URL}/api/policies/attendance`,
 
+  GET_POLICY_BY_ID: (id) =>
+    `${BASE_URL}/api/policies/attendance/${id}`,
+
   CREATE_POLICY:
     `${BASE_URL}/api/policies/attendance`,
 
@@ -77,6 +80,9 @@ export const API_ENDPOINTS = {
 
   GET_SHIFTS: `${BASE_URL}/api/shifts`,
   CREATE_SHIFT: `${BASE_URL}/api/shifts`,
+
+  GET_SHIFT_BY_CODE: (code) =>
+    `${BASE_URL}/api/shifts/${code}`,
 
   UPDATE_SHIFT: (id) =>
     `${BASE_URL}/api/shifts/${id}`,
@@ -349,17 +355,60 @@ export const STORAGE_KEYS = {
   USER_DATA: "userData",
 };
 
+// ── JWT Token Validation Helpers ─────────────
+
+export const getStoredJwtToken = () => {
+  const raw = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed || trimmed === 'null' || trimmed === 'undefined') {
+    return null;
+  }
+  return trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() || null : trimmed;
+};
+
+export const isJwtTokenExpired = (token) => {
+  if (!token) return true;
+  const clean = String(token).trim().replace(/^Bearer\s+/i, '');
+  if (!clean || clean === 'null' || clean === 'undefined') return true;
+  const parts = clean.split('.');
+  if (parts.length !== 3) {
+    return false;
+  }
+  try {
+    const base64Url = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64Url.padEnd(base64Url.length + ((4 - (base64Url.length % 4)) % 4), '=');
+    const payload = JSON.parse(atob(padded));
+    if (typeof payload?.exp === 'number') {
+      return payload.exp * 1000 <= Date.now();
+    }
+    return false;
+  } catch {
+    return true;
+  }
+};
+
+export const getValidJwtToken = () => {
+  const token = getStoredJwtToken();
+  if (!token || isJwtTokenExpired(token)) {
+    return null;
+  }
+  return token;
+};
+
 // ── JSON Authentication Headers ──────────────
 
 export const getAuthHeaders = () => {
-  const token = localStorage.getItem(
-    STORAGE_KEYS.JWT_TOKEN
-  );
-
-  return {
-    'Authorization': `Bearer ${token}`,
+  const token = getStoredJwtToken();
+  const headers = {
     'Content-Type': 'application/json',
   };
+
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  return headers;
 };
 
 // ── Multipart Authentication Headers ─────────

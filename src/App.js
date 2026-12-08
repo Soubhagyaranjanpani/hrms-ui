@@ -83,7 +83,7 @@ import NoticePeriod from './Masters/Recruitment/NoticePeriod';
 import InterviewPanel from './Masters/Recruitment/InterviewPanel';
 import JobLocation from './Masters/Recruitment/JobLocation';
 import { ToastContainer } from './components/Toast';
-import { STORAGE_KEYS } from './config/api.config';
+import { STORAGE_KEYS, getValidJwtToken } from './config/api.config';
 import ApprovedLeaves from './Leave/ApproveRejectLeave';
 import LeavePolicy from './Leave/LeavePolicy';
 import LeaveCalendar from './Leave/LeaveCalendar';
@@ -120,7 +120,7 @@ function App() {
 
   useEffect(() => {
     // ✅ Use the same keys that Login.jsx saves
-    const token = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);  // 'jwtToken'
+    const token = getValidJwtToken();
     const userJson = localStorage.getItem(STORAGE_KEYS.USER_DATA);  // 'userData'
 
     if (token && userJson) {
@@ -133,8 +133,12 @@ function App() {
         clearSession();
       }
     } else {
-      setIsAuthenticated(false);
-      setCurrentUser(null);
+      if (localStorage.getItem(STORAGE_KEYS.JWT_TOKEN) || userJson) {
+        clearSession();
+      } else {
+        setIsAuthenticated(false);
+        setCurrentUser(null);
+      }
     }
 
     setLoading(false);

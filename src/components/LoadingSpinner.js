@@ -11,7 +11,7 @@ const LoadingSpinner = ({ message = 'Loading...' }) => {
       </div>
       <p className="loading-message">{message}</p>
       
-      <style jsx>{`
+      <style>{`
         .loading-container {
           display: flex;
           flex-direction: column;

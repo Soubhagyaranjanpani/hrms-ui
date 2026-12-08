@@ -1,73 +1,70 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
-import {
-  FaClock, FaSignInAlt, FaSignOutAlt, FaLock, FaCheckCircle,
-  FaExclamationTriangle, FaInfoCircle, FaCalendarAlt,
-  FaUserClock, FaHistory, FaShieldAlt
-} from 'react-icons/fa';
-import { BASE_URL, API_ENDPOINTS, STORAGE_KEYS } from '../config/api.config';
+import { FaSignInAlt, FaSignOutAlt, FaExclamationTriangle } from 'react-icons/fa';
+import { API_ENDPOINTS, STORAGE_KEYS } from '../config/api.config';
 import { toast } from './Toast';
 import {
-  DEFAULT_SHIFTS,
-  getStoredShifts,
-  getCurrentUserTodayShift,
-  setCurrentUserShiftOverride,
+  saveStoredShifts,
+  getShiftSystemSettings,
+  saveShiftSystemSettings,
+  evaluateShiftTimingRules,
   checkShiftCheckoutRule,
-  calculateShiftAttendance,
-  syncAttendanceRecord,
-  getUnifiedTodayAttendance,
-  getCurrentEmployeeIdentity,
-  recordMatchesCurrentEmployee,
   filterBackendRecordsForCurrentEmployee,
   format12Hour,
-  getTodayDateYMD
+  getTodayDateYMD,
+  isBackendBusinessFailure,
+  extractBackendErrorMessage,
+  formatBackendStatusLabel
 } from '../utils/rosterUtils';
 
-const ShiftPunchWidget = ({ user, onAttendanceChange, embeddedMode = false }) => {
-  // Current real-time clock
-  const [currentTime, setCurrentTime] = useState(new Date());
+const unwrapApiResponse = (body) => body?.response ?? body?.data ?? body;
 
-  // Today's attendance state (strictly scoped to current employee)
-  const [todayRecord, setTodayRecord] = useState(() => {
-    return getUnifiedTodayAttendance(user);
-  });
+const normalizeBackendDate = (d) => {
+  if (!d) return '';
+  if (Array.isArray(d) && d.length >= 3) {
+    return `${d[0]}-${String(d[1]).padStart(2, '0')}-${String(d[2]).padStart(2, '0')}`;
+  }
+  const s = String(d).trim();
+  if (s.includes('T')) return s.split('T')[0];
+  if (s.includes(' ')) return s.split(' ')[0];
+  return s;
+};
 
+const EMPTY_TODAY_RECORD = () => ({
+  date: getTodayDateYMD(),
+  checkIn: null,
+  checkOut: null,
+  status: 'NOT_CHECKED_IN',
+  leaveType: null,
+  workingHours: 0,
+  overtimeHours: 0
+});
+
+const getStatusBadgeColors = (status) => {
+  const s = String(status || '').toUpperCase();
+  if (s === 'PRESENT') return { bg: '#ecfdf5', color: '#065f46', border: '#a7f3d0' };
+  if (s === 'HALF_DAY') return { bg: '#fffbeb', color: '#92400e', border: '#fde68a' };
+  if (s === 'ABSENT') return { bg: '#fef2f2', color: '#991b1b', border: '#fecaca' };
+  if (s === 'LEAVE') return { bg: '#eff6ff', color: '#1e40af', border: '#bfdbfe' };
+  if (s === 'HOLIDAY') return { bg: '#f5f3ff', color: '#5b21b6', border: '#ddd6fe' };
+  if (s === 'WEEKEND') return { bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' };
+  return { bg: '#f8fafc', color: '#64748b', border: '#e2e8f0' };
+};
+
+const ShiftPunchWidget = ({ user, onAttendanceChange }) => {
+  const [todayRecord, setTodayRecord] = useState(EMPTY_TODAY_RECORD);
   const [loading, setLoading] = useState(false);
-  const [showOverrideModal, setShowOverrideModal] = useState(false);
-  const [overrideReason, setOverrideReason] = useState('');
-  const [selectedShiftCode, setSelectedShiftCode] = useState('');
-
-  // Available shifts list
-  const shiftsList = getStoredShifts();
-
-  // Active shift resolution (strictly from official roster or active policy)
-  const activeShift = getCurrentUserTodayShift(user) || shiftsList[0] || DEFAULT_SHIFTS[0];
-
-  // Effective real-time for rule checks
-  const effectiveTime = currentTime;
-
-  // Evaluate the checkout timing rule
-  const checkoutRule = checkShiftCheckoutRule(activeShift, effectiveTime);
-
-  // Timer: Tick every 1 second
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(new Date());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  // Update localStorage when override shift changes
-  const handleShiftSelect = (code) => {
-    setSelectedShiftCode(code);
-    setCurrentUserShiftOverride(code);
-    toast.info('Shift Updated', `Active shift switched to [${code}]: ${shiftsList.find(s => s.code === code)?.name}`);
-  };
+  const [showEarlyConfirmModal, setShowEarlyConfirmModal] = useState(false);
+  const [backendShift, setBackendShift] = useState(null);
+  const [shiftSettings, setShiftSettings] = useState(null);
+  const [shiftLoading, setShiftLoading] = useState(true);
+  const [statusError, setStatusError] = useState('');
 
   const getAuthConfig = useCallback(() => {
-    const rawToken = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN) || 
-                     localStorage.getItem('jwtToken') || 
-                     localStorage.getItem('token');
+    const rawToken =
+      localStorage.getItem(STORAGE_KEYS.JWT_TOKEN) ||
+      localStorage.getItem('jwtToken') ||
+      localStorage.getItem('token');
     const token = rawToken ? (rawToken.startsWith('Bearer ') ? rawToken : `Bearer ${rawToken}`) : '';
     return {
       headers: {
@@ -77,617 +74,366 @@ const ShiftPunchWidget = ({ user, onAttendanceChange, embeddedMode = false }) =>
     };
   }, []);
 
-  // Sync today's attendance from backend
-  const fetchTodayStatus = useCallback(async () => {
+  const fetchShiftConfig = useCallback(async () => {
+    setShiftLoading(true);
     try {
-      const today = getTodayDateYMD();
-      const { employeeId, username } = getCurrentEmployeeIdentity(user);
-      const res = await axios.get(API_ENDPOINTS.GET_MY_ATTENDANCE, getAuthConfig());
-      const rawRecords = res.data?.response || res.data?.data || res.data?.content || res.data || [];
-      const records = filterBackendRecordsForCurrentEmployee(rawRecords, user);
-      if (Array.isArray(records)) {
-        const todayMatch = records.find(r => {
-          const d = String(r.date || r.attendanceDate || '').split('T')[0];
-          return d === today;
-        });
-        if (todayMatch) {
-          const cIn = todayMatch.checkIn || todayMatch.inTime || null;
-          const cOut = todayMatch.checkOut || todayMatch.outTime || null;
-          const calc = calculateShiftAttendance({
-            checkIn: cIn,
-            checkOut: cOut,
-            shift: activeShift,
-            breakMinutes: activeShift.breakMinutes || 0
+      const [myShiftRes, settingsRes] = await Promise.allSettled([
+        axios.get(API_ENDPOINTS.GET_MY_SHIFT, getAuthConfig()),
+        axios.get(API_ENDPOINTS.GET_SHIFT_SETTINGS, getAuthConfig())
+      ]);
+
+      if (myShiftRes.status === 'fulfilled') {
+        const shiftData = unwrapApiResponse(myShiftRes.value.data);
+        if (shiftData && shiftData.code && shiftData.startTime && shiftData.endTime && shiftData.isActive !== false) {
+          setBackendShift({
+            ...shiftData,
+            startTime: String(shiftData.startTime).substring(0, 5),
+            endTime: String(shiftData.endTime).substring(0, 5)
           });
+        } else {
+          setBackendShift(null);
+        }
+      } else {
+        setBackendShift(null);
+      }
 
-          const updated = {
-            date: today,
-            employeeId: employeeId || undefined,
-            employeeUsername: username || undefined,
-            checkIn: cIn,
-            checkOut: cOut,
-            status: calc.status,
-            statusLabel: calc.statusLabel,
-            shiftCode: activeShift.code,
-            shiftName: activeShift.name,
-            workingHours: calc.workingHours || todayMatch.workingHours || todayMatch.hours || 0,
-            overtimeHours: calc.overtimeHours || 0,
-            isLate: calc.isLate,
-            lateMinutes: calc.lateMinutes,
-            isEarlyExit: calc.isEarlyExit,
-            earlyExitMinutes: calc.earlyExitMinutes
+      if (settingsRes.status === 'fulfilled') {
+        const settingsData = unwrapApiResponse(settingsRes.value.data);
+        if (settingsData && typeof settingsData === 'object') {
+          const mergedSettings = {
+            ...getShiftSystemSettings(),
+            ...(settingsData.checkInBeforeMinutes != null ? { checkInBeforeMinutes: Number(settingsData.checkInBeforeMinutes) } : {}),
+            ...(settingsData.enforceCheckOutAfterShift != null ? { enforceCheckOutAfterShift: Boolean(settingsData.enforceCheckOutAfterShift) } : {}),
+            ...(settingsData.checkOutGraceMinutes != null ? { checkOutGraceMinutes: Number(settingsData.checkOutGraceMinutes) } : {})
           };
-          setTodayRecord(updated);
-          syncAttendanceRecord(updated, false, user);
-          return;
+          setShiftSettings(mergedSettings);
+          saveShiftSystemSettings(mergedSettings);
+          if (Array.isArray(settingsData.availableShifts) && settingsData.availableShifts.length > 0) {
+            saveStoredShifts(settingsData.availableShifts, false);
+          }
         }
       }
-      setTodayRecord(getUnifiedTodayAttendance(user));
     } catch {
-      setTodayRecord(getUnifiedTodayAttendance(user));
+      setBackendShift(null);
+    } finally {
+      setShiftLoading(false);
     }
-  }, [getAuthConfig, activeShift, user]);
+  }, [getAuthConfig]);
+
+  const fetchTodayStatus = useCallback(async () => {
+    const today = getTodayDateYMD();
+    const nowDate = new Date();
+    setStatusError('');
+    try {
+      const [myRes, dashRes] = await Promise.allSettled([
+        axios.get(API_ENDPOINTS.GET_MY_ATTENDANCE, getAuthConfig()),
+        axios.get(API_ENDPOINTS.GET_DASHBOARD, {
+          params: { month: nowDate.getMonth() + 1, year: nowDate.getFullYear() },
+          ...getAuthConfig()
+        })
+      ]);
+
+      let todayMatch = null;
+      if (myRes.status === 'fulfilled') {
+        const rawRecords = unwrapApiResponse(myRes.value.data) || [];
+        const records = filterBackendRecordsForCurrentEmployee(
+          Array.isArray(rawRecords) ? rawRecords.filter((r) => r && r.isDeleted !== true) : [],
+          user
+        );
+        todayMatch = records.find((r) => normalizeBackendDate(r.date || r.attendanceDate || r.punchDate) === today) || null;
+      }
+
+      let dashMatch = null;
+      if (dashRes.status === 'fulfilled') {
+        const rawDash = unwrapApiResponse(dashRes.value.data) || [];
+        const dashRecords = filterBackendRecordsForCurrentEmployee(Array.isArray(rawDash) ? rawDash : [], user);
+        dashMatch = dashRecords.find((r) => normalizeBackendDate(r.date) === today) || null;
+      }
+
+      if (myRes.status === 'rejected' && dashRes.status === 'rejected') {
+        setStatusError(extractBackendErrorMessage(myRes.reason, 'Failed to load today attendance status.'));
+        return null;
+      }
+
+      if (todayMatch) {
+        const cIn = todayMatch.checkIn || todayMatch.inTime || null;
+        const cOut = todayMatch.checkOut || todayMatch.outTime || null;
+        const authoritativeStatus = todayMatch.status || dashMatch?.status || 'PRESENT';
+        const updated = {
+          id: todayMatch.id,
+          date: today,
+          checkIn: cIn,
+          checkOut: cOut,
+          status: authoritativeStatus,
+          leaveType: dashMatch?.leaveType || todayMatch.leaveType || null,
+          workingHours: todayMatch.workingHours != null ? Number(todayMatch.workingHours) : 0,
+          overtimeHours: todayMatch.overtimeHours != null ? Number(todayMatch.overtimeHours) : 0
+        };
+        setTodayRecord(updated);
+        return updated;
+      }
+
+      const empty = {
+        ...EMPTY_TODAY_RECORD(),
+        status: dashMatch?.status || 'NOT_CHECKED_IN',
+        leaveType: dashMatch?.leaveType || null,
+        workingHours: dashMatch?.workingHours != null ? Number(dashMatch.workingHours) : 0
+      };
+      setTodayRecord(empty);
+      return empty;
+    } catch (err) {
+      setStatusError(extractBackendErrorMessage(err, 'Failed to load today attendance status.'));
+      return null;
+    }
+  }, [getAuthConfig, user]);
 
   useEffect(() => {
-    setTodayRecord(getUnifiedTodayAttendance(user));
+    fetchShiftConfig();
+  }, [fetchShiftConfig, user]);
+
+  useEffect(() => {
     fetchTodayStatus();
-  }, [fetchTodayStatus, user]);
+  }, [fetchTodayStatus]);
 
-  // Synchronize across all components and windows (only for matching employee)
   useEffect(() => {
-    const handleSync = (e) => {
-      if (e?.detail) {
-        if (e.detail.date === getTodayDateYMD() && recordMatchesCurrentEmployee(e.detail, user)) {
-          setTodayRecord(e.detail);
-        }
-        return;
-      }
-      const rec = getUnifiedTodayAttendance(user);
-      if (rec && rec.date === getTodayDateYMD()) {
-        setTodayRecord(rec);
-      }
+    const handleRefresh = () => {
+      fetchShiftConfig();
+      fetchTodayStatus();
     };
-    window.addEventListener('hrms_attendance_updated', handleSync);
-    window.addEventListener('hrms_today_punches_updated', handleSync);
-    window.addEventListener('storage', handleSync);
+    window.addEventListener('hrms_attendance_updated', handleRefresh);
+    window.addEventListener('hrms_shifts_updated', handleRefresh);
+    window.addEventListener('hrms_policy_updated', handleRefresh);
     return () => {
-      window.removeEventListener('hrms_attendance_updated', handleSync);
-      window.removeEventListener('hrms_today_punches_updated', handleSync);
-      window.removeEventListener('storage', handleSync);
+      window.removeEventListener('hrms_attendance_updated', handleRefresh);
+      window.removeEventListener('hrms_shifts_updated', handleRefresh);
+      window.removeEventListener('hrms_policy_updated', handleRefresh);
     };
-  }, [user]);
+  }, [fetchShiftConfig, fetchTodayStatus]);
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // CHECK IN HANDLER
-  // ─────────────────────────────────────────────────────────────────────────
   const handleCheckIn = async () => {
+    if (!backendShift) {
+      toast.error('Shift Unavailable', 'No active shift found in database.');
+      return;
+    }
     if (todayRecord.checkIn) {
-      toast.info('Already Checked In', `You already checked in today at ${format12Hour(todayRecord.checkIn)}`);
+      toast.info('Already Checked In', `Checked in today at ${format12Hour(todayRecord.checkIn)}.`);
       return;
     }
 
     setLoading(true);
-    const nowTimeStr = currentTime.toTimeString().split(' ')[0]; // HH:MM:SS
-    const today = getTodayDateYMD();
-
     try {
-      let apiSuccess = false;
-      try {
-        const response = await axios.post(API_ENDPOINTS.CHECK_IN, {
-          shiftCode: activeShift.code,
-          shiftName: activeShift.name
-        }, getAuthConfig());
+      const response = await axios.post(
+        API_ENDPOINTS.CHECK_IN,
+        null,
+        {
+          params: backendShift?.code ? { shiftCode: backendShift.code } : undefined,
+          ...getAuthConfig()
+        }
+      );
 
-        apiSuccess =
-          response.status === 200 ||
-          response.status === 201 ||
-          response.data?.status === 200 ||
-          String(response.data?.status || '').toUpperCase() === 'SUCCESS' ||
-          response.data?.success === true;
-      } catch (err) {
-        // Fallback to local sync if backend service is unreachable
-        apiSuccess = true;
+      const body = response.data;
+      if (isBackendBusinessFailure(body)) {
+        throw new Error(extractBackendErrorMessage(body, 'Check-in was rejected by the server.'));
       }
 
-      if (apiSuccess) {
-        const calc = calculateShiftAttendance({
-          checkIn: nowTimeStr,
-          checkOut: null,
-          shift: activeShift
-        });
-
-        const { employeeId, username } = getCurrentEmployeeIdentity(user);
-        const updated = {
-          date: today,
-          employeeId: employeeId || undefined,
-          employeeUsername: username || undefined,
-          checkIn: nowTimeStr,
-          checkOut: null,
-          status: calc.status,
-          statusLabel: calc.statusLabel,
-          shiftCode: activeShift.code,
-          shiftName: activeShift.name,
-          isLate: calc.isLate,
-          lateMinutes: calc.lateMinutes,
-          workingHours: 0,
-          overtimeHours: 0,
-          employee: user?.name || localStorage.getItem(STORAGE_KEYS.USERNAME) || 'Employee',
-          punchedAt: new Date().toISOString()
-        };
-        setTodayRecord(updated);
-        syncAttendanceRecord(updated, true, user);
-
-        const lateNotice = calc.isLate ? ` (Late by ${calc.lateMinutes} mins)` : ' (On-Time)';
-        toast.success(
-          'Checked In Successfully!',
-          `Clocked in at ${format12Hour(nowTimeStr)}${lateNotice}. Shift: ${activeShift.name} (${format12Hour(activeShift.startTime)} – ${format12Hour(activeShift.endTime)})`
-        );
-
-        if (onAttendanceChange) onAttendanceChange(updated);
-      }
+      const synced = await fetchTodayStatus();
+      toast.success('Checked In', body?.message || 'Check-in recorded successfully.');
+      window.dispatchEvent(new Event('hrms_attendance_updated'));
+      if (onAttendanceChange) onAttendanceChange(synced);
     } catch (error) {
-      toast.error('Check-in Failed', error.message || 'Unable to record check-in.');
+      toast.error('Check-in Failed', extractBackendErrorMessage(error, 'Unable to record check-in.'));
     } finally {
       setLoading(false);
     }
   };
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // CHECK OUT HANDLER (ENFORCING SHIFT TIMING RULE)
-  // ─────────────────────────────────────────────────────────────────────────
-  const handleCheckOut = async (isOverride = false) => {
+  const executeCheckOut = async () => {
+    setLoading(true);
+    setShowEarlyConfirmModal(false);
+    try {
+      const response = await axios.post(
+        API_ENDPOINTS.CHECK_OUT,
+        null,
+        {
+          params: backendShift?.code ? { shiftCode: backendShift.code } : undefined,
+          ...getAuthConfig()
+        }
+      );
+
+      const body = response.data;
+      if (isBackendBusinessFailure(body)) {
+        throw new Error(extractBackendErrorMessage(body, 'Check-out was rejected by the server.'));
+      }
+
+      const synced = await fetchTodayStatus();
+      toast.success('Checked Out', body?.message || 'Check-out recorded successfully.');
+      window.dispatchEvent(new Event('hrms_attendance_updated'));
+      if (onAttendanceChange) onAttendanceChange(synced);
+    } catch (error) {
+      toast.error('Check-out Failed', extractBackendErrorMessage(error, 'Unable to record check-out.'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCheckOut = async () => {
+    if (!backendShift) {
+      toast.error('Shift Unavailable', 'No active shift found in database.');
+      return;
+    }
     if (!todayRecord.checkIn) {
       toast.error('Check-in Required', 'You must check in first before checking out.');
       return;
     }
-
     if (todayRecord.checkOut) {
-      toast.info('Already Checked Out', `You already clocked out today at ${format12Hour(todayRecord.checkOut)}.`);
+      toast.info('Already Checked Out', `Checked out today at ${format12Hour(todayRecord.checkOut)}.`);
       return;
     }
 
-    // STRICT RULE: If shift is 3-9 (or any shift with endTime), check if shift ended!
-    if (!checkoutRule.allowed && !isOverride) {
-      toast.error(
-        'Checkout Blocked by Shift Policy',
-        `Your shift (${activeShift.name}) ends at ${checkoutRule.shiftEndFormatted} (${activeShift.endTime}). Checkout is strictly permitted only after shift completion. Remaining: ${checkoutRule.formattedRemaining}`
-      );
+    const checkoutRule = checkShiftCheckoutRule(backendShift, new Date(), shiftSettings);
+    if (checkoutRule.isBeforeShiftEnd) {
+      setShowEarlyConfirmModal(true);
       return;
     }
-
-    setLoading(true);
-    const nowTimeStr = currentTime.toTimeString().split(' ')[0];
-    const today = getTodayDateYMD();
-
-    try {
-      let apiSuccess = false;
-      try {
-        const response = await axios.post(API_ENDPOINTS.CHECK_OUT, {
-          shiftCode: activeShift.code,
-          override: isOverride,
-          overrideReason: overrideReason || undefined
-        }, getAuthConfig());
-
-        apiSuccess =
-          response.status === 200 ||
-          response.status === 201 ||
-          response.data?.status === 200 ||
-          String(response.data?.status || '').toUpperCase() === 'SUCCESS' ||
-          response.data?.success === true;
-      } catch (err) {
-        // Fallback to local sync
-        apiSuccess = true;
-      }
-
-      if (apiSuccess) {
-        const calc = calculateShiftAttendance({
-          checkIn: todayRecord.checkIn,
-          checkOut: nowTimeStr,
-          shift: activeShift,
-          breakMinutes: activeShift.breakMinutes || 0
-        });
-
-        const { employeeId, username } = getCurrentEmployeeIdentity(user);
-        const updated = {
-          ...todayRecord,
-          date: today,
-          employeeId: employeeId || todayRecord.employeeId || undefined,
-          employeeUsername: username || todayRecord.employeeUsername || undefined,
-          checkIn: todayRecord.checkIn,
-          checkOut: nowTimeStr,
-          status: calc.status,
-          statusLabel: calc.statusLabel,
-          workingHours: calc.workingHours,
-          overtimeHours: calc.overtimeHours,
-          isEarlyExit: calc.isEarlyExit,
-          earlyExitMinutes: calc.earlyExitMinutes,
-          isLate: calc.isLate,
-          lateMinutes: calc.lateMinutes,
-          shiftCode: activeShift.code,
-          shiftName: activeShift.name,
-          completedAt: new Date().toISOString()
-        };
-
-        setTodayRecord(updated);
-        syncAttendanceRecord(updated, true, user);
-
-        const statusText = calc.status === 'PRESENT' ? 'Full Day Present' : 'Half Day';
-        const otText = calc.overtimeHours > 0 ? ` (OT: +${calc.overtimeHours} hrs)` : '';
-        toast.success(
-          'Shift Completed & Checked Out!',
-          `Clocked out at ${format12Hour(nowTimeStr)}. Duration: ${calc.workingHours} hrs [${statusText}]${otText}.`
-        );
-
-        setShowOverrideModal(false);
-        setOverrideReason('');
-
-        if (onAttendanceChange) onAttendanceChange(updated);
-      }
-    } catch (error) {
-      toast.error('Check-out Failed', error.message || 'Unable to record check-out.');
-    } finally {
-      setLoading(false);
-    }
+    await executeCheckOut();
   };
 
-  // State flags
+  const timingRules = evaluateShiftTimingRules(backendShift, new Date(), shiftSettings);
   const isCheckedIn = Boolean(todayRecord.checkIn);
   const isCheckedOut = Boolean(todayRecord.checkOut);
-  const canCheckIn = !isCheckedIn && !isCheckedOut;
-  const canCheckOut = isCheckedIn && !isCheckedOut && checkoutRule.allowed;
+  const nonWorkingDayStatus = ['LEAVE', 'HOLIDAY', 'WEEKEND'].includes(String(todayRecord.status || '').toUpperCase());
+  const canCheckIn = Boolean(backendShift) && !shiftLoading && !isCheckedIn && !isCheckedOut && !nonWorkingDayStatus && timingRules.canCheckIn;
+  const canCheckOut = Boolean(backendShift) && !shiftLoading && isCheckedIn && !isCheckedOut;
+  const badgeStyle = getStatusBadgeColors(todayRecord.status);
+  const statusLabel = formatBackendStatusLabel(todayRecord.status, todayRecord.checkIn, todayRecord.checkOut);
 
   return (
     <div
       className="card-modern"
       style={{
-        borderRadius: '18px',
+        borderRadius: '14px',
         border: '1px solid var(--border-light, #e2e8f0)',
         background: 'var(--card-bg, #ffffff)',
-        boxShadow: '0 4px 20px rgba(0, 0, 0, 0.04)',
-        padding: embeddedMode ? '18px' : '24px',
-        marginBottom: '24px',
-        position: 'relative',
-        overflow: 'hidden'
+        boxShadow: '0 2px 10px rgba(0, 0, 0, 0.03)',
+        padding: '16px 20px',
+        marginBottom: '20px'
       }}
     >
-      {/* Top Banner with Active Shift Information */}
       <div
         style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
           flexWrap: 'wrap',
-          gap: '12px',
-          paddingBottom: '16px',
-          borderBottom: '1px solid var(--border-light, #f1f5f9)'
+          gap: '14px'
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <div
-            style={{
-              width: '44px',
-              height: '44px',
-              borderRadius: '12px',
-              background: activeShift.bgColor || '#eff6ff',
-              border: `1px solid ${activeShift.borderColor || '#bfdbfe'}`,
-              color: activeShift.color || '#3b82f6',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: '16px',
-              fontWeight: '800'
-            }}
-          >
-            {activeShift.code}
-          </div>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <h3 style={{ fontSize: '16px', fontWeight: '700', color: '#1e293b', margin: 0 }}>
-                {activeShift.name}
-              </h3>
-              <span
-                style={{
-                  fontSize: '11px',
-                  fontWeight: '600',
-                  padding: '2px 8px',
-                  borderRadius: '12px',
-                  background: activeShift.bgColor || '#eff6ff',
-                  color: activeShift.color || '#3b82f6',
-                  border: `1px solid ${activeShift.borderColor || '#bfdbfe'}`
-                }}
-              >
-                {activeShift.startTime} – {activeShift.endTime}
-              </span>
-            </div>
-            <p style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)', margin: '2px 0 0 0' }}>
-              Standard Shift Timing: <strong>{format12Hour(activeShift.startTime)}</strong> to{' '}
-              <strong>{format12Hour(activeShift.endTime)}</strong> ({activeShift.durationHours} hrs duration)
-            </p>
-          </div>
-        </div>
-
-        {/* Official Assigned Shift */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '11px', fontWeight: '600', color: '#64748b' }}>Assigned Shift:</span>
-          <span style={{
-            padding: '5px 12px',
-            fontSize: '12px',
-            borderRadius: '8px',
-            background: activeShift.bgColor || '#eff6ff',
-            color: activeShift.color || '#2563eb',
-            border: `1px solid ${activeShift.borderColor || '#bfdbfe'}`,
-            fontWeight: '700',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px'
-          }}>
-            <FaClock size={11} />
-            {activeShift.code} • {activeShift.name} ({format12Hour(activeShift.startTime)} – {format12Hour(activeShift.endTime)})
-          </span>
-        </div>
-      </div>
-
-      {/* Main Punch Clock Display */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-          gap: '20px',
-          alignItems: 'center',
-          marginTop: '18px'
-        }}
-      >
-        {/* Left: Real-time Digital Clock & Status */}
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-muted, #64748b)', fontSize: '12px' }}>
-            <FaClock size={12} />
-            <span>Current Standard Time:</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <h2 style={{ fontSize: '16px', fontWeight: '700', color: '#0f172a', margin: 0, fontFamily: "'Sora', sans-serif" }}>
+              Mark Attendance
+            </h2>
+            <span
+              style={{
+                padding: '3px 10px',
+                borderRadius: '999px',
+                fontSize: '11px',
+                fontWeight: '700',
+                background: badgeStyle.bg,
+                color: badgeStyle.color,
+                border: `1px solid ${badgeStyle.border}`
+              }}
+            >
+              {statusLabel}
+            </span>
           </div>
 
-          <div
-            style={{
-              fontSize: '34px',
-              fontWeight: '800',
-              fontFamily: "'Sora', sans-serif",
-              letterSpacing: '-0.02em',
-              color: 'var(--text-primary, #0f172a)',
-              marginTop: '4px'
-            }}
-          >
-            {effectiveTime.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-          </div>
-
-          <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)', marginTop: '2px' }}>
-            {effectiveTime.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
-          </div>
-
-          {/* Today's Punch Time Badges */}
-          <div style={{ display: 'flex', gap: '16px', marginTop: '14px', flexWrap: 'wrap' }}>
-            <div
-              style={{
-                padding: '8px 14px',
-                borderRadius: '10px',
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                minWidth: '120px'
-              }}
-            >
-              <span style={{ fontSize: '10px', color: '#64748b', display: 'block', textTransform: 'uppercase', fontWeight: '700' }}>
-                Punch In
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '14px', marginTop: '6px', fontSize: '12px', color: '#475569' }}>
+            <span>
+              Check In: <strong style={{ color: todayRecord.checkIn ? '#059669' : '#94a3b8' }}>{todayRecord.checkIn ? format12Hour(todayRecord.checkIn) : '--:--'}</strong>
+            </span>
+            <span>
+              Check Out: <strong style={{ color: todayRecord.checkOut ? '#dc2626' : '#94a3b8' }}>{todayRecord.checkOut ? format12Hour(todayRecord.checkOut) : '--:--'}</strong>
+            </span>
+            {backendShift ? (
+              <span style={{ color: '#64748b' }}>
+                Shift: <strong>{backendShift.name}</strong> ({format12Hour(backendShift.startTime)} – {format12Hour(backendShift.endTime)})
               </span>
-              <strong style={{ fontSize: '15px', color: todayRecord.checkIn ? '#10b981' : '#94a3b8' }}>
-                {todayRecord.checkIn ? format12Hour(todayRecord.checkIn) : '--:--'}
-              </strong>
-            </div>
-
-            <div
-              style={{
-                padding: '8px 14px',
-                borderRadius: '10px',
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                minWidth: '120px'
-              }}
-            >
-              <span style={{ fontSize: '10px', color: '#64748b', display: 'block', textTransform: 'uppercase', fontWeight: '700' }}>
-                Punch Out
-              </span>
-              <strong style={{ fontSize: '15px', color: todayRecord.checkOut ? '#ef4444' : '#94a3b8' }}>
-                {todayRecord.checkOut ? format12Hour(todayRecord.checkOut) : '--:--'}
-              </strong>
-            </div>
-
-            <div
-              style={{
-                padding: '8px 14px',
-                borderRadius: '10px',
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                minWidth: '120px'
-              }}
-            >
-              <span style={{ fontSize: '10px', color: '#64748b', display: 'block', textTransform: 'uppercase', fontWeight: '700' }}>
-                Working Hours
-              </span>
-              <strong style={{ fontSize: '15px', color: '#6366f1' }}>
-                {todayRecord.workingHours ? `${todayRecord.workingHours} hrs` : '--'}
-              </strong>
-            </div>
-
-            <div
-              style={{
-                padding: '8px 14px',
-                borderRadius: '10px',
-                background: todayRecord.status === 'PRESENT' ? '#ecfdf5' : todayRecord.status === 'HALF_DAY' ? '#fffbeb' : '#f8fafc',
-                border: todayRecord.status === 'PRESENT' ? '1px solid #a7f3d0' : todayRecord.status === 'HALF_DAY' ? '1px solid #fde68a' : '1px solid #e2e8f0',
-                minWidth: '130px'
-              }}
-            >
-              <span style={{ fontSize: '10px', color: todayRecord.status === 'PRESENT' ? '#065f46' : '#92400e', display: 'block', textTransform: 'uppercase', fontWeight: '700' }}>
-                Attendance Status
-              </span>
-              <strong style={{ fontSize: '13px', color: todayRecord.status === 'PRESENT' ? '#059669' : todayRecord.status === 'HALF_DAY' ? '#d97706' : '#64748b' }}>
-                {todayRecord.statusLabel || (todayRecord.checkOut ? (todayRecord.status === 'HALF_DAY' ? 'Half Day' : 'Full Day') : todayRecord.checkIn ? 'On Duty' : 'Not Checked In')}
-              </strong>
-            </div>
+            ) : (
+              <span style={{ color: '#94a3b8' }}>{shiftLoading ? 'Loading shift...' : 'Shift: N/A'}</span>
+            )}
           </div>
         </div>
 
-        {/* Right: Check-in / Checkout Actions & Rule Indicator */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {/* Shift Timing Notice Box */}
-          {isCheckedIn && !isCheckedOut && (
-            <div
-              style={{
-                padding: '12px 16px',
-                borderRadius: '12px',
-                border: checkoutRule.allowed ? '1px solid #86efac' : '1px solid #fde68a',
-                background: checkoutRule.allowed ? '#f0fdf4' : '#fffbeb',
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: '10px'
-              }}
-            >
-              {checkoutRule.allowed ? (
-                <FaCheckCircle size={18} color="#16a34a" style={{ marginTop: '2px', flexShrink: 0 }} />
-              ) : (
-                <FaLock size={18} color="#d97706" style={{ marginTop: '2px', flexShrink: 0 }} />
-              )}
-              <div style={{ fontSize: '12px' }}>
-                <strong style={{ color: checkoutRule.allowed ? '#166534' : '#92400e', display: 'block', marginBottom: '2px' }}>
-                  {checkoutRule.allowed
-                    ? 'Shift Completed — Check-out Unlocked'
-                    : `Shift In Progress — Checkout Locked until ${checkoutRule.shiftEndFormatted}`}
-                </strong>
-                <span style={{ color: checkoutRule.allowed ? '#15803d' : '#b45309' }}>
-                  {checkoutRule.allowed
-                    ? `Your scheduled shift ended at ${checkoutRule.shiftEndFormatted}. You may now clock out.`
-                    : `Shift ends at ${checkoutRule.shiftEndFormatted} (${activeShift.endTime}). Checkout can only be done AFTER shift time.`}
-                </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={handleCheckIn}
+            disabled={loading || !canCheckIn}
+            className={canCheckIn ? 'btn-gradient' : 'btn-outline-indigo'}
+            style={{
+              padding: '9px 18px',
+              borderRadius: '10px',
+              fontSize: '13px',
+              fontWeight: '700',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              cursor: canCheckIn && !loading ? 'pointer' : 'not-allowed',
+              opacity: canCheckIn && !loading ? 1 : 0.5
+            }}
+          >
+            <FaSignInAlt size={13} />
+            Check In
+          </button>
 
-                {!checkoutRule.allowed && (
-                  <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span
-                      style={{
-                        padding: '3px 8px',
-                        borderRadius: '6px',
-                        background: '#fef3c7',
-                        color: '#92400e',
-                        fontWeight: '700',
-                        fontSize: '11px'
-                      }}
-                    >
-                      ⏱️ {checkoutRule.formattedRemaining} remaining
-                    </span>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowOverrideModal(true)}
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        color: '#b45309',
-                        textDecoration: 'underline',
-                        fontSize: '11px',
-                        cursor: 'pointer',
-                        padding: '0 4px'
-                      }}
-                    >
-                      Early departure request?
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Action Buttons */}
-          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-            {/* Check In Button */}
-            <button
-              onClick={handleCheckIn}
-              disabled={loading || !canCheckIn}
-              className={canCheckIn ? 'btn-gradient' : 'btn-outline-indigo'}
-              style={{
-                flex: 1,
-                minWidth: '150px',
-                padding: '12px 20px',
-                borderRadius: '12px',
-                fontSize: '14px',
-                fontWeight: '700',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                cursor: canCheckIn ? 'pointer' : 'not-allowed',
-                opacity: canCheckIn ? 1 : 0.5
-              }}
-            >
-              <FaSignInAlt size={15} />
-              {isCheckedIn ? 'Checked In' : 'Punch In (Check In)'}
-            </button>
-
-            {/* Check Out Button with STRICT RULE ENFORCEMENT */}
-            <button
-              onClick={() => handleCheckOut(false)}
-              disabled={loading || isCheckedOut || !isCheckedIn || !checkoutRule.allowed}
-              style={{
-                flex: 1,
-                minWidth: '150px',
-                padding: '12px 20px',
-                borderRadius: '12px',
-                fontSize: '14px',
-                fontWeight: '700',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                border: 'none',
-                color: '#ffffff',
-                cursor: canCheckOut ? 'pointer' : 'not-allowed',
-                background: canCheckOut
-                  ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
-                  : isCheckedIn && !checkoutRule.allowed
-                  ? '#94a3b8'
-                  : '#cbd5e1',
-                boxShadow: canCheckOut ? '0 4px 14px rgba(16, 185, 129, 0.35)' : 'none',
-                transition: 'all 0.2s ease'
-              }}
-              title={
-                !isCheckedIn
-                  ? 'Please check in first'
-                  : isCheckedOut
-                  ? 'Already checked out today'
-                  : !checkoutRule.allowed
-                  ? `Checkout is only allowed after shift time (${checkoutRule.shiftEndFormatted})`
-                  : 'Clock out now'
-              }
-            >
-              {!checkoutRule.allowed && isCheckedIn && !isCheckedOut ? (
-                <>
-                  <FaLock size={13} />
-                  <span>Locked until {checkoutRule.shiftEndFormatted}</span>
-                </>
-              ) : isCheckedOut ? (
-                <>
-                  <FaCheckCircle size={14} />
-                  <span>Checked Out</span>
-                </>
-              ) : (
-                <>
-                  <FaSignOutAlt size={14} />
-                  <span>Clock Out (Check Out)</span>
-                </>
-              )}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleCheckOut}
+            disabled={loading || !canCheckOut}
+            style={{
+              padding: '9px 18px',
+              borderRadius: '10px',
+              fontSize: '13px',
+              fontWeight: '700',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              border: 'none',
+              color: '#ffffff',
+              background: canCheckOut && !loading ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)' : '#cbd5e1',
+              cursor: canCheckOut && !loading ? 'pointer' : 'not-allowed',
+              boxShadow: canCheckOut && !loading ? '0 3px 10px rgba(16, 185, 129, 0.25)' : 'none'
+            }}
+          >
+            <FaSignOutAlt size={13} />
+            Check Out
+          </button>
         </div>
       </div>
 
-      {/* ───────────────────────────────────────────────────────────────────
-          MODAL: EMERGENCY / AUTHORIZED EARLY DEPARTURE REQUEST
-      ─────────────────────────────────────────────────────────────────── */}
-      {showOverrideModal && (
+      {statusError && (
+        <div style={{ marginTop: '10px', padding: '8px 12px', borderRadius: '8px', background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+          <span>{statusError}</span>
+          <button type="button" onClick={fetchTodayStatus} style={{ border: '1px solid #fca5a5', background: '#fff', color: '#b91c1c', borderRadius: '6px', padding: '3px 10px', fontSize: '11px', fontWeight: '600', cursor: 'pointer' }}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      {nonWorkingDayStatus && !isCheckedIn && (
+        <div style={{ marginTop: '10px', padding: '8px 12px', borderRadius: '8px', background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e40af', fontSize: '12px', fontWeight: '600' }}>
+          Today's calendar status is {todayRecord.status}{todayRecord.leaveType ? ` (${todayRecord.leaveType})` : ''} — Check-in is disabled.
+        </div>
+      )}
+
+      {backendShift && !isCheckedIn && !isCheckedOut && !nonWorkingDayStatus && !timingRules.canCheckIn && (
+        <div style={{ marginTop: '10px', padding: '8px 12px', borderRadius: '8px', background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', fontSize: '12px', fontWeight: '600' }}>
+          Check-in opens at {timingRules.checkInWindowStartFormatted} (60 minutes before shift start).
+        </div>
+      )}
+
+      {showEarlyConfirmModal && (
         <div
           className="emp-modal-overlay"
           style={{
@@ -704,94 +450,26 @@ const ShiftPunchWidget = ({ user, onAttendanceChange, embeddedMode = false }) =>
             backdropFilter: 'blur(3px)'
           }}
         >
-          <div
-            className="card-modern"
-            style={{
-              width: '460px',
-              maxWidth: '92vw',
-              padding: '24px',
-              borderRadius: '16px',
-              background: '#ffffff'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px' }}>
-              <div
-                style={{
-                  width: '36px',
-                  height: '36px',
-                  borderRadius: '10px',
-                  background: '#fef3c7',
-                  color: '#d97706',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center'
-                }}
-              >
-                <FaExclamationTriangle size={16} />
+          <div className="card-modern" style={{ width: '430px', maxWidth: '92vw', padding: '22px', borderRadius: '14px', background: '#ffffff' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
+              <div style={{ width: '34px', height: '34px', borderRadius: '10px', background: '#fef3c7', color: '#d97706', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <FaExclamationTriangle size={15} />
               </div>
-              <div>
-                <h3 style={{ fontSize: '16px', fontWeight: '700', color: '#1e293b', margin: 0 }}>
-                  Early Checkout Authorization
-                </h3>
-                <p style={{ fontSize: '11px', color: '#64748b', margin: 0 }}>
-                  Shift: {activeShift.name} ({activeShift.startTime} – {activeShift.endTime})
-                </p>
-              </div>
+              <h3 style={{ fontSize: '15px', fontWeight: '700', color: '#1e293b', margin: 0 }}>
+                Early Checkout Confirmation
+              </h3>
             </div>
 
-            <p style={{ fontSize: '12px', color: '#475569', lineHeight: 1.5, marginBottom: '14px' }}>
-              Standard shift checkout opens after <strong>{checkoutRule.shiftEndFormatted}</strong> ({checkoutRule.formattedRemaining} remaining).
-              To proceed with an early departure, please specify an authorized administrative or emergency reason.
+            <p style={{ fontSize: '13px', color: '#475569', lineHeight: 1.5, marginBottom: '16px' }}>
+              You are checking out before your scheduled shift ends. Your attendance status will be calculated based on your actual working hours. Do you want to continue?
             </p>
 
-            <div style={{ marginBottom: '16px' }}>
-              <label style={{ fontSize: '11px', fontWeight: '600', color: '#334155', display: 'block', marginBottom: '6px' }}>
-                Reason for Early Checkout *
-              </label>
-              <textarea
-                rows="3"
-                required
-                value={overrideReason}
-                onChange={(e) => setOverrideReason(e.target.value)}
-                placeholder="e.g. Medical emergency / Approved official site visit / Personal emergency"
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  fontSize: '12px',
-                  borderRadius: '8px',
-                  border: '1px solid #cbd5e1',
-                  outline: 'none',
-                  fontFamily: 'inherit'
-                }}
-              />
-            </div>
-
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowOverrideModal(false);
-                  setOverrideReason('');
-                }}
-                className="btn-outline-indigo"
-                style={{ padding: '8px 16px', fontSize: '12px' }}
-              >
+              <button type="button" onClick={() => setShowEarlyConfirmModal(false)} className="btn-outline-indigo" style={{ padding: '8px 16px', fontSize: '12px' }}>
                 Cancel
               </button>
-
-              <button
-                type="button"
-                disabled={!overrideReason.trim()}
-                onClick={() => handleCheckOut(true)}
-                className="btn-gradient-coral"
-                style={{
-                  padding: '8px 18px',
-                  fontSize: '12px',
-                  opacity: overrideReason.trim() ? 1 : 0.5,
-                  cursor: overrideReason.trim() ? 'pointer' : 'not-allowed'
-                }}
-              >
-                Authorize &amp; Clock Out
+              <button type="button" onClick={executeCheckOut} className="btn-gradient-coral" style={{ padding: '8px 18px', fontSize: '12px' }}>
+                Confirm Checkout
               </button>
             </div>
           </div>

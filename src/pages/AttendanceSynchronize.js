@@ -1,107 +1,25 @@
 import React, { useState } from 'react';
 import {
-  FaSave, FaEdit, FaPlus, FaArrowLeft, FaSync,
-  FaCalendarAlt, FaToggleOn, FaServer, FaCheckCircle,
-  FaToggleOff, FaExclamationCircle, FaSearch, FaFilter,
-  FaClock, FaDownload, FaHistory, FaUser, FaFingerprint,
-  FaRobot, FaClock as FaClockIcon,FaTimes
+  FaEdit, FaArrowLeft, FaSync,
+  FaCheckCircle,
+  FaExclamationCircle, FaSearch,
+  FaClock, FaUser,
+  FaRobot, FaClock as FaClockIcon, FaTimes
 } from 'react-icons/fa';
 import { toast } from '../components/Toast';
 
 const AttendanceSynchronization = () => {
-  // ─── Dummy Data ──────────────────────────────────────────
-  const [syncLogs, setSyncLogs] = useState([
-    {
-      id: 1,
-      deviceId: 1,
-      deviceCode: 'DEV-001',
-      deviceName: 'Main Gate Scanner',
-      syncFrom: '2024-01-01T09:00:00',
-      syncTo: '2024-01-01T18:00:00',
-      syncType: 'Incremental',
-      lastSyncTime: '2024-01-01T18:30:00',
-      syncStatus: 'Success',
-      recordsImported: 156,
-      importedBy: 'System',
-      syncDate: '2024-01-01T18:30:00',
-      isAutoSync: true
-    },
-    {
-      id: 2,
-      deviceId: 2,
-      deviceCode: 'DEV-002',
-      deviceName: 'Office Entry Device',
-      syncFrom: '2024-01-02T09:00:00',
-      syncTo: '2024-01-02T18:00:00',
-      syncType: 'Full',
-      lastSyncTime: '2024-01-02T18:30:00',
-      syncStatus: 'Success',
-      recordsImported: 234,
-      importedBy: 'System',
-      syncDate: '2024-01-02T18:30:00',
-      isAutoSync: true
-    },
-    {
-      id: 3,
-      deviceId: 3,
-      deviceCode: 'DEV-003',
-      deviceName: 'Back Door Scanner',
-      syncFrom: '2024-01-03T09:00:00',
-      syncTo: '2024-01-03T18:00:00',
-      syncType: 'Incremental',
-      lastSyncTime: '2024-01-02T18:30:00',
-      syncStatus: 'Failed',
-      recordsImported: 0,
-      importedBy: 'System',
-      syncDate: '2024-01-03T18:30:00',
-      isAutoSync: false
-    },
-    {
-      id: 4,
-      deviceId: 4,
-      deviceCode: 'DEV-004',
-      deviceName: 'HR Department Device',
-      syncFrom: '2024-01-04T09:00:00',
-      syncTo: '2024-01-04T18:00:00',
-      syncType: 'Full',
-      lastSyncTime: '2024-01-04T18:30:00',
-      syncStatus: 'In Progress',
-      recordsImported: 89,
-      importedBy: 'System',
-      syncDate: '2024-01-04T18:30:00',
-      isAutoSync: true
-    },
-    {
-      id: 5,
-      deviceId: 5,
-      deviceCode: 'DEV-005',
-      deviceName: 'Finance Entry Scanner',
-      syncFrom: '2024-01-05T09:00:00',
-      syncTo: '2024-01-05T18:00:00',
-      syncType: 'Incremental',
-      lastSyncTime: '2024-01-05T18:30:00',
-      syncStatus: 'Success',
-      recordsImported: 312,
-      importedBy: 'System',
-      syncDate: '2024-01-05T18:30:00',
-      isAutoSync: true
-    }
-  ]);
+  // Backend biometric sync endpoint is not available yet — initialize empty (zero dummy data)
+  const [syncLogs] = useState([]);
 
   // ─── Dropdown Options ────────────────────────────────────
-  const registeredDevices = [
-    { id: 1, deviceCode: 'DEV-001', deviceName: 'Main Gate Scanner', vendor: 'ZKTeco' },
-    { id: 2, deviceCode: 'DEV-002', deviceName: 'Office Entry Device', vendor: 'eSSL' },
-    { id: 3, deviceCode: 'DEV-003', deviceName: 'Back Door Scanner', vendor: 'Matrix' },
-    { id: 4, deviceCode: 'DEV-004', deviceName: 'HR Department Device', vendor: 'Suprema' },
-    { id: 5, deviceCode: 'DEV-005', deviceName: 'Finance Entry Scanner', vendor: 'Hikvision' }
-  ];
+  const registeredDevices = [];
 
   const syncTypes = ['Incremental', 'Full'];
 
   // ─── States ──────────────────────────────────────────────
   const [showForm, setShowForm] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [isSyncing] = useState(false);
   const [currentPage, setCurrentPage] = useState(0);
   const [rowsPerPage] = useState(5);
   const [editingId, setEditingId] = useState(null);
@@ -229,43 +147,7 @@ const AttendanceSynchronization = () => {
       toast.warning('Validation Error', 'Please fill all required fields');
       return;
     }
-
-    setIsSyncing(true);
-    toast.info('Syncing', 'Starting attendance synchronization...');
-
-    setTimeout(() => {
-      const device = registeredDevices.find(d => d.id === Number(formData.deviceId));
-      const now = new Date().toISOString();
-      const status = 'Success';
-
-      const newSyncLog = {
-        id: editingId || Date.now(),
-        deviceId: Number(formData.deviceId),
-        deviceCode: device?.deviceCode || `DEV-${String(syncLogs.length + 1).padStart(3, '0')}`,
-        deviceName: device?.deviceName || 'Unknown Device',
-        syncFrom: formData.syncFrom,
-        syncTo: formData.syncTo,
-        syncType: formData.syncType,
-        lastSyncTime: now,
-        syncStatus: status,
-        recordsImported: Math.floor(Math.random() * 200) + 50,
-        importedBy: 'System',
-        syncDate: now,
-        isAutoSync: formData.isAutoSync
-      };
-
-      if (editingId) {
-        setSyncLogs(syncLogs.map(log => log.id === editingId ? newSyncLog : log));
-        toast.success('Success', 'Sync log updated successfully');
-      } else {
-        setSyncLogs([newSyncLog, ...syncLogs]);
-        toast.success('Success', `Imported ${newSyncLog.recordsImported} records successfully`);
-      }
-
-      resetForm();
-      setShowForm(false);
-      setIsSyncing(false);
-    }, 3000);
+    toast.error('Backend API Unavailable', 'Biometric device synchronization endpoint is not configured on the backend server.');
   };
 
   // ─── Reset Form ──────────────────────────────────────────
@@ -282,12 +164,6 @@ const AttendanceSynchronization = () => {
     setErrors({});
     setTouched({});
     setEditingId(null);
-  };
-
-  // ─── Open Form ──────────────────────────────────────────
-  const openForm = () => {
-    resetForm();
-    setShowForm(true);
   };
 
   // ─── Cancel Form ──────────────────────────────────────────
@@ -457,17 +333,29 @@ const AttendanceSynchronization = () => {
           </div>
         </div>
         <div style={{ display: 'flex', gap: '10px' }}>
-          {!showForm && (
-            <button style={styles.btnPrimary} onClick={openForm}>
-              <FaSync size={13} /> Sync Now
-            </button>
-          )}
           {showForm && (
             <button style={styles.btnSecondary} onClick={handleCancel}>
               <FaArrowLeft size={13} /> Back to List
             </button>
           )}
         </div>
+      </div>
+
+      {/* ─── BACKEND STATUS NOTICE ───────────────────────── */}
+      <div style={{
+        marginBottom: '16px',
+        padding: '12px 16px',
+        borderRadius: '10px',
+        background: '#fffbeb',
+        border: '1px solid #fcd34d',
+        color: '#92400e',
+        fontSize: '13px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '10px'
+      }}>
+        <FaExclamationCircle size={15} />
+        <span>Biometric device synchronization APIs are not available in the current backend. No simulated device logs or random counts are displayed.</span>
       </div>
 
       {/* ─── SEARCH BAR ────────────────────────────────────── */}
@@ -661,8 +549,10 @@ const AttendanceSynchronization = () => {
           {filteredLogs.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '60px 20px' }}>
               <FaSync size={48} style={{ color: '#cbd5e1', marginBottom: '16px' }} />
-              <h3 style={{ fontSize: '18px', fontWeight: '600', color: '#475569', marginBottom: '8px' }}>No sync logs found</h3>
-              <p style={{ fontSize: '14px', color: '#94a3b8', marginBottom: '16px' }}>Try adjusting your search criteria</p>
+              <h3 style={{ fontSize: '18px', fontWeight: '600', color: '#475569', marginBottom: '8px' }}>No sync logs available</h3>
+              <p style={{ fontSize: '14px', color: '#94a3b8', marginBottom: '16px' }}>
+                {searchTerm ? 'Try adjusting your search criteria.' : 'Biometric synchronization service is not configured on the backend.'}
+              </p>
             </div>
           ) : (
             <>

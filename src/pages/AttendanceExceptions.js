@@ -1,120 +1,19 @@
 import React, { useState } from 'react';
 import {
-  FaSave, FaEdit, FaPlus, FaArrowLeft, FaExclamationTriangle,
-  FaCalendarAlt, FaToggleOn, FaServer, FaCheckCircle,
-  FaToggleOff, FaExclamationCircle, FaSearch, FaFilter,
-  FaClock, FaUser, FaFingerprint, FaEye, FaCheck,
+  FaSave, FaEdit, FaArrowLeft, FaExclamationTriangle,
+  FaCheckCircle,
+  FaExclamationCircle, FaSearch,
+  FaClock, FaEye, FaCheck,
   FaTimes, FaClock as FaClockIcon, FaUserSlash,
-  FaBuilding, FaUserTie, FaBriefcase, FaFileAlt,
   FaChevronDown
 } from 'react-icons/fa';
 import { toast } from '../components/Toast';
 
 const AttendanceExceptionManagement = () => {
-  // ─── Dummy Data ──────────────────────────────────────────
-  const [exceptions, setExceptions] = useState([
-    {
-      id: 1,
-      employeeId: 1,
-      employeeName: 'Rahul Sharma',
-      employeeCode: 'EMP001',
-      deviceId: 1,
-      deviceCode: 'DEV-001',
-      deviceName: 'Main Gate Scanner',
-      punchDate: '2024-01-15',
-      punchTime: '09:30:00',
-      exceptionType: 'Missing Punch',
-      exceptionCode: 'MISSING_IN',
-      remarks: 'Employee was on leave, forgot to mark attendance',
-      resolutionStatus: 'Pending',
-      resolvedBy: null,
-      resolvedAt: null,
-      createdAt: '2024-01-15T09:35:00'
-    },
-    {
-      id: 2,
-      employeeId: 2,
-      employeeName: 'Priya Patel',
-      employeeCode: 'EMP002',
-      deviceId: 2,
-      deviceCode: 'DEV-002',
-      deviceName: 'Office Entry Device',
-      punchDate: '2024-01-15',
-      punchTime: '18:45:00',
-      exceptionType: 'Duplicate Punch',
-      exceptionCode: 'DUPLICATE',
-      remarks: 'System captured same punch twice',
-      resolutionStatus: 'Resolved',
-      resolvedBy: 'HR Manager',
-      resolvedAt: '2024-01-15T19:00:00',
-      createdAt: '2024-01-15T18:50:00'
-    },
-    {
-      id: 3,
-      employeeId: 3,
-      employeeName: 'Amit Singh',
-      employeeCode: 'EMP003',
-      deviceId: 3,
-      deviceCode: 'DEV-003',
-      deviceName: 'Back Door Scanner',
-      punchDate: '2024-01-14',
-      punchTime: '08:15:00',
-      exceptionType: 'Unknown Employee',
-      exceptionCode: 'UNKNOWN_EMP',
-      remarks: 'Biometric ID not recognized in system',
-      resolutionStatus: 'Pending',
-      resolvedBy: null,
-      resolvedAt: null,
-      createdAt: '2024-01-14T08:20:00'
-    },
-    {
-      id: 4,
-      employeeId: 4,
-      employeeName: 'Neha Verma',
-      employeeCode: 'EMP004',
-      deviceId: 1,
-      deviceCode: 'DEV-001',
-      deviceName: 'Main Gate Scanner',
-      punchDate: '2024-01-14',
-      punchTime: '17:30:00',
-      exceptionType: 'Missing Punch',
-      exceptionCode: 'MISSING_OUT',
-      remarks: 'Employee forgot to punch out',
-      resolutionStatus: 'Ignored',
-      resolvedBy: 'System Admin',
-      resolvedAt: '2024-01-14T18:00:00',
-      createdAt: '2024-01-14T17:35:00'
-    },
-    {
-      id: 5,
-      employeeId: 5,
-      employeeName: 'Vikram Kumar',
-      employeeCode: 'EMP005',
-      deviceId: 4,
-      deviceCode: 'DEV-004',
-      deviceName: 'HR Department Device',
-      punchDate: '2024-01-13',
-      punchTime: '10:00:00',
-      exceptionType: 'Duplicate Punch',
-      exceptionCode: 'DUPLICATE',
-      remarks: 'Multiple entries within 5 minutes',
-      resolutionStatus: 'Pending',
-      resolvedBy: null,
-      resolvedAt: null,
-      createdAt: '2024-01-13T10:05:00'
-    }
-  ]);
+  const [exceptions] = useState([]);
 
-  // ─── Employees Data with Punch Details ──────────────────
-  const employees = [
-    { id: 1, name: 'Rahul Sharma', code: 'EMP001', department: 'IT', deviceName: 'Main Gate Scanner', deviceCode: 'DEV-001', punchDate: '2024-01-15', punchTime: '09:30:00', exceptionType: 'Missing Punch' },
-    { id: 2, name: 'Priya Patel', code: 'EMP002', department: 'HR', deviceName: 'Office Entry Device', deviceCode: 'DEV-002', punchDate: '2024-01-15', punchTime: '18:45:00', exceptionType: 'Duplicate Punch' },
-    { id: 3, name: 'Amit Singh', code: 'EMP003', department: 'Operations', deviceName: 'Back Door Scanner', deviceCode: 'DEV-003', punchDate: '2024-01-14', punchTime: '08:15:00', exceptionType: 'Unknown Employee' },
-    { id: 4, name: 'Neha Verma', code: 'EMP004', department: 'Finance', deviceName: 'Main Gate Scanner', deviceCode: 'DEV-001', punchDate: '2024-01-14', punchTime: '17:30:00', exceptionType: 'Missing Punch' },
-    { id: 5, name: 'Vikram Kumar', code: 'EMP005', department: 'IT', deviceName: 'HR Department Device', deviceCode: 'DEV-004', punchDate: '2024-01-13', punchTime: '10:00:00', exceptionType: 'Duplicate Punch' },
-    { id: 6, name: 'Sunita Reddy', code: 'EMP006', department: 'Sales', deviceName: 'Sales Floor Device', deviceCode: 'DEV-005', punchDate: '2024-01-15', punchTime: '11:20:00', exceptionType: 'Late Entry' },
-    { id: 7, name: 'Rajesh Gupta', code: 'EMP007', department: 'Marketing', deviceName: 'Marketing Wing Device', deviceCode: 'DEV-006', punchDate: '2024-01-15', punchTime: '16:45:00', exceptionType: 'Early Exit' }
-  ];
+  // Backend biometric exception endpoint is not available yet — keep employee list empty (zero dummy data)
+  const employees = [];
 
   // ─── Exception Types ─────────────────────────────────────
   const exceptionTypes = [
@@ -137,7 +36,7 @@ const AttendanceExceptionManagement = () => {
   const [currentPage, setCurrentPage] = useState(0);
   const [rowsPerPage] = useState(5);
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterStatus, setFilterStatus] = useState('all');
+  const [filterStatus] = useState('all');
 
   // ─── Employee Dropdown States ───────────────────────────
   const [showEmployeeDropdown, setShowEmployeeDropdown] = useState(false);
@@ -233,42 +132,7 @@ const AttendanceExceptionManagement = () => {
       toast.warning('Validation Error', 'Please fill all required fields');
       return;
     }
-
-    if (editingException) {
-      setExceptions(exceptions.map(exp =>
-        exp.id === editingException.id
-          ? { 
-              ...exp, 
-              ...formData,
-              exceptionCode: formData.exceptionType.toUpperCase().replace(/ /g, '_')
-            }
-          : exp
-      ));
-      toast.success('Success', 'Exception updated successfully');
-    } else {
-      const newException = {
-        id: Date.now(),
-        employeeId: formData.employeeId || exceptions.length + 1,
-        employeeName: formData.employeeName,
-        employeeCode: formData.employeeCode || `EMP${String(exceptions.length + 1).padStart(3, '0')}`,
-        deviceId: exceptions.length + 1,
-        deviceCode: formData.deviceCode || `DEV-${String(exceptions.length + 1).padStart(3, '0')}`,
-        deviceName: formData.deviceName,
-        punchDate: formData.punchDate,
-        punchTime: formData.punchTime,
-        exceptionType: formData.exceptionType,
-        exceptionCode: formData.exceptionType.toUpperCase().replace(/ /g, '_'),
-        remarks: formData.remarks || '',
-        resolutionStatus: formData.resolutionStatus || 'Pending',
-        resolvedBy: null,
-        resolvedAt: null,
-        createdAt: new Date().toISOString()
-      };
-      setExceptions([...exceptions, newException]);
-      toast.success('Success', 'Exception added successfully');
-    }
-    resetForm();
-    setShowForm(false);
+    toast.error('Backend API Unavailable', 'Biometric exception endpoints are not configured on the backend server.');
   };
 
   // ─── Reset Form ──────────────────────────────────────────
@@ -310,12 +174,6 @@ const AttendanceExceptionManagement = () => {
     setShowForm(true);
   };
 
-  // ─── Open Form ────────────────────────────────────────────
-  const openForm = () => {
-    resetForm();
-    setShowForm(true);
-  };
-
   // ─── View Handler ────────────────────────────────────────
   const handleView = (exception) => {
     setSelectedException(exception);
@@ -333,29 +191,7 @@ const AttendanceExceptionManagement = () => {
   });
 
   const handleResolve = () => {
-    if (!selectedException) return;
-
-    if (!resolveData.remarks) {
-      toast.warning('Validation Error', 'Please add resolution remarks');
-      return;
-    }
-
-    setExceptions(exceptions.map(exp =>
-      exp.id === selectedException.id
-        ? {
-            ...exp,
-            remarks: resolveData.remarks,
-            resolutionStatus: resolveData.resolutionStatus,
-            resolvedBy: 'HR Manager',
-            resolvedAt: new Date().toISOString()
-          }
-        : exp
-    ));
-
-    toast.success('Success', 'Exception resolved successfully');
-    setShowResolveModal(false);
-    setSelectedException(null);
-    setResolveData({ remarks: '', resolutionStatus: 'Resolved' });
+    toast.error('Backend API Unavailable', 'Biometric exception resolution API is not configured on the backend server.');
   };
 
   const handleCloseModal = () => {
@@ -496,17 +332,29 @@ const AttendanceExceptionManagement = () => {
           </div>
         </div>
         <div style={{ display: 'flex', gap: '10px' }}>
-          {!showForm && (
-            <button style={styles.btnPrimary} onClick={openForm}>
-              <FaPlus size={13} /> Add Exception
-            </button>
-          )}
           {showForm && (
             <button style={styles.btnSecondary} onClick={() => { resetForm(); setShowForm(false); }}>
               <FaArrowLeft size={13} /> Back to List
             </button>
           )}
         </div>
+      </div>
+
+      {/* ─── BACKEND STATUS NOTICE ───────────────────────── */}
+      <div style={{
+        marginBottom: '16px',
+        padding: '12px 16px',
+        borderRadius: '10px',
+        background: '#fffbeb',
+        border: '1px solid #fcd34d',
+        color: '#92400e',
+        fontSize: '13px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '10px'
+      }}>
+        <FaExclamationCircle size={15} />
+        <span>Biometric attendance exception APIs are not available in the current backend. No sample or dummy exception records are shown.</span>
       </div>
 
       {/* ─── FORM SECTION ────────────────────────────────── */}
@@ -717,8 +565,8 @@ const AttendanceExceptionManagement = () => {
             {exceptions.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '60px 20px' }}>
                 <FaExclamationTriangle size={48} style={{ color: '#cbd5e1', marginBottom: '16px' }} />
-                <h3 style={{ fontSize: '18px', fontWeight: '600', color: '#475569', marginBottom: '8px' }}>No exceptions found</h3>
-                <p style={{ fontSize: '14px', color: '#94a3b8' }}>All attendance records are clean</p>
+                <h3 style={{ fontSize: '18px', fontWeight: '600', color: '#475569', marginBottom: '8px' }}>No attendance exceptions available</h3>
+                <p style={{ fontSize: '14px', color: '#94a3b8' }}>Biometric exception synchronization is not configured on the backend.</p>
               </div>
             ) : (
               <>

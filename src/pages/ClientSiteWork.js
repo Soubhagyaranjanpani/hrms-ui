@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   FaMapMarkerAlt, FaCalendarAlt, FaCheckCircle, FaTimesCircle,
   FaClock, FaBuilding, FaUser, FaCheck, FaTimes,
@@ -9,64 +9,80 @@ import {
 } from 'react-icons/fa';
 import axios from 'axios';
 import { toast } from '../components/Toast';
-import { BASE_URL, API_ENDPOINTS, STORAGE_KEYS, getAuthHeaders } from '../config/api.config';
+import { BASE_URL, API_ENDPOINTS, STORAGE_KEYS, getAuthHeaders, getValidJwtToken } from '../config/api.config';
 import LoadingSpinner from '../components/LoadingSpinner';
+import {
+  getCleanRole,
+  resolveUserContext,
+  isRecordOwnedByUser,
+  findEmployeeMetaForRecord,
+  scopeStoredRecordsForRole,
+  normStr,
+} from './clientSiteScope';
 
 const STORAGE_VERIFICATIONS_KEY = 'hrms_client_verifications';
 const STORAGE_ONSITE_KEY = 'hrms_onsite_attendance';
 const ROWS_PER_PAGE = 8;
 
+let lastRejectedVerificationToken = null;
+let inFlightMyVerifications = null;
+let inFlightOversightVerifications = null;
+let inFlightPendingCount = null;
+
 const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance }) => {
   // ── Role Detection (HR vs Employee vs Admin vs Manager) ────
-  const getCleanRole = () => {
-    try {
-      const uData = JSON.parse(localStorage.getItem('userData') || '{}');
-      const raw = localStorage.getItem(STORAGE_KEYS.ROLE) ||
-                  localStorage.getItem('roleName') ||
-                  localStorage.getItem('role') ||
-                  user?.role ||
-                  user?.roleName ||
-                  uData?.role || '';
-      let s = String(raw).trim();
-      if (s.toUpperCase().startsWith('ROLE_')) s = s.substring(5);
-      const up = s.toUpperCase().replace(/[\s_-]+/g, '');
-      if (up === 'HR' || up === 'HUMANRESOURCE' || up === 'HUMANRESOURCES' || up === 'HROFFICER' || up === 'HRMANAGER') return 'HR';
-      if (up === 'ADMIN' || up === 'ADMINISTRATOR' || up === 'SUPERADMIN') return 'ADMIN';
-      if (up === 'MANAGER') return 'MANAGER';
-    } catch {}
-    return 'EMPLOYEE';
-  };
-
-  const effectiveRole = getCleanRole();
+  const effectiveRole = getCleanRole(user);
   const isHr = effectiveRole === 'HR';
   const isAdmin = effectiveRole === 'ADMIN';
-  const isApprover = isHr || isAdmin;
-  const currentUsername = (localStorage.getItem(STORAGE_KEYS.USERNAME) || user?.email || user?.name || 'employee').toLowerCase();
+  // Only HR can approve or reject requests; Admin has read-only visibility across all submissions
+  const canApprove = isHr;
+  const canViewOversight = isHr || isAdmin;
 
-  // Tab State
-  const determineInitialTab = () => {
-    if (defaultTab) return defaultTab;
-    return isApprover ? 'approvals' : 'apply';
-  };
+  const sanitizeTabForRole = useCallback((tab) => {
+    if (isHr) {
+      return tab || 'approvals';
+    }
+    if (isAdmin) {
+      if (!tab || tab === 'approvals') return 'all-records';
+      return tab;
+    }
+    if (tab === 'my-requests' || tab === 'apply') return tab;
+    return 'apply';
+  }, [isHr, isAdmin]);
 
-  const [activeTab, setActiveTab] = useState(determineInitialTab);
+  const [activeTab, setActiveTab] = useState(() => sanitizeTabForRole(defaultTab));
 
   useEffect(() => {
-    if (defaultTab) {
-      setActiveTab(defaultTab);
-    }
-  }, [defaultTab]);
+    setActiveTab((prev) => {
+      if (defaultTab) return sanitizeTabForRole(defaultTab);
+      return sanitizeTabForRole(prev);
+    });
+  }, [defaultTab, sanitizeTabForRole]);
 
-  // Current Employee Profile
+  // Current Employee Profile & Directory
   const [employeeProfile, setEmployeeProfile] = useState(null);
+  const [employeesList, setEmployeesList] = useState([]);
   const [employeesMap, setEmployeesMap] = useState({});
+
+  const userCtx = useMemo(
+    () => resolveUserContext(user, employeeProfile, employeesList),
+    [user, employeeProfile, employeesList]
+  );
+  const currentUsername = userCtx.username || 'employee';
+
+  const userCtxRef = useRef(userCtx);
+  userCtxRef.current = userCtx;
+  const employeesMapRef = useRef(employeesMap);
+  employeesMapRef.current = employeesMap;
+  const rawMyRecordsRef = useRef(null);
+  const rawOversightRecordsRef = useRef(null);
 
   useEffect(() => {
     const fetchCurrentEmployeeProfile = async () => {
       try {
-        const empId = localStorage.getItem(STORAGE_KEYS.EMPLOYEE_ID) || user?.id;
-        const token = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
-        if (!empId || !token) return;
+        const empId = localStorage.getItem(STORAGE_KEYS.EMPLOYEE_ID) || user?.employeeId || user?.id;
+        const token = getValidJwtToken();
+        if (!empId || !token || token === lastRejectedVerificationToken) return;
         const res = await axios.get(`${BASE_URL}/api/employee-profile/full/${empId}`, {
           headers: { Authorization: `Bearer ${token}` }
         });
@@ -74,6 +90,9 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
           setEmployeeProfile(res.data.response);
         }
       } catch (e) {
+        if (e?.response?.status === 401 || e?.response?.status === 403) {
+          lastRejectedVerificationToken = getValidJwtToken();
+        }
         // Fallback safely
       }
     };
@@ -100,6 +119,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
 
   // Table State
   const [verifications, setVerifications] = useState([]);
+  const [myOwnVerifications, setMyOwnVerifications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [pendingCount, setPendingCount] = useState(0);
   const [searchTerm, setSearchTerm] = useState('');
@@ -140,89 +160,231 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
     } catch {}
   };
 
-  // ── Fetch Employee Directory for Metadata ────────────────────
+  // ── Fetch Employee Directory for Metadata & HR Scoping ───────
   useEffect(() => {
     const fetchEmployeesList = async () => {
+      let list = [];
       try {
-        const token = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
-        if (!token) return;
-        const res = await axios.get(`${BASE_URL}/api/employee-profile/all`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        const list = res.data?.response || res.data || [];
-        const map = {};
-        if (Array.isArray(list)) {
-          list.forEach(emp => {
-            const email = (emp.email || emp.username || '').toLowerCase();
-            const code = (emp.employeeCode || emp.code || '').toLowerCase();
-            const name = (emp.fullName || emp.name || `${emp.firstName || ''} ${emp.lastName || ''}`).trim();
-            if (email) map[email] = { ...emp, displayName: name };
-            if (code) map[code] = { ...emp, displayName: name };
-            if (name) map[name.toLowerCase()] = { ...emp, displayName: name };
+        const token = getValidJwtToken();
+        if (token && token !== lastRejectedVerificationToken) {
+          const res = await axios.get(`${BASE_URL}/api/employees?page=0&size=1000`, {
+            headers: { Authorization: `Bearer ${token}` }
           });
-          setEmployeesMap(map);
+          const respObj = res.data?.response || res.data;
+          list =
+            respObj?.content ||
+            (Array.isArray(respObj) ? respObj : (Array.isArray(res.data) ? res.data : []));
         }
       } catch (err) {
-        // Fallback safely
+        if (err?.response?.status === 401 || err?.response?.status === 403) {
+          lastRejectedVerificationToken = getValidJwtToken();
+        }
+        // Fallback to cached directory if available
+      }
+
+      if (!Array.isArray(list) || list.length === 0) {
+        try {
+          const cached =
+            localStorage.getItem('hrms_cached_all_employees') ||
+            localStorage.getItem('hrms_cached_employees');
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (Array.isArray(parsed)) list = parsed;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const map = {};
+      if (Array.isArray(list)) {
+        list.forEach(emp => {
+          const email = normStr(emp.email || emp.username);
+          const code = normStr(emp.employeeCode || emp.code);
+          const name = (emp.fullName || emp.name || `${emp.firstName || ''} ${emp.lastName || ''}`).trim();
+          const enriched = { ...emp, displayName: name };
+          if (emp.id != null) map[`id:${String(emp.id).trim()}`] = enriched;
+          if (email) map[email] = enriched;
+          if (code) map[code] = enriched;
+          if (name) map[name.toLowerCase()] = enriched;
+        });
+        setEmployeesList(list);
+        setEmployeesMap(map);
       }
     };
     fetchEmployeesList();
   }, []);
 
-  // ── Fetch Pending Count (Syncs in Real Time with other HRs) ───
+  // ── Fetch Pending Count (HR-scoped on backend & fallback) ────
   const fetchPendingCount = useCallback(async () => {
-    try {
-      const response = await axios.get(
-        API_ENDPOINTS.CLIENT_VERIFICATION_PENDING_COUNT,
-        { headers: getAuthHeaders() }
-      );
-      if (response.data && response.data.pendingCount !== undefined) {
-        setPendingCount(Number(response.data.pendingCount));
-        return;
+    const token = getValidJwtToken();
+    if (canViewOversight && token && token !== lastRejectedVerificationToken) {
+      try {
+        if (!inFlightPendingCount || inFlightPendingCount.token !== token) {
+          const reqPromise = axios
+            .get(API_ENDPOINTS.CLIENT_VERIFICATION_PENDING_COUNT, {
+              headers: getAuthHeaders(),
+            })
+            .finally(() => {
+              if (inFlightPendingCount?.promise === reqPromise) {
+                inFlightPendingCount = null;
+              }
+            });
+          inFlightPendingCount = { token, promise: reqPromise };
+        }
+        const response = await inFlightPendingCount.promise;
+        if (response.data && response.data.pendingCount !== undefined) {
+          setPendingCount(Number(response.data.pendingCount));
+          return;
+        }
+      } catch (err) {
+        if (err?.response?.status === 401 || err?.response?.status === 403) {
+          lastRejectedVerificationToken = token;
+        }
+        // Local fallback below
       }
-    } catch (err) {
-      // Local fallback
     }
     const stored = getStoredRecords();
-    const count = stored.filter(r => r.status === 'PENDING_VERIFICATION' || r.status === 'PENDING').length;
+    const scoped = scopeStoredRecordsForRole(stored, userCtxRef.current, employeesMapRef.current);
+    const count = scoped.filter(r => r.status === 'PENDING_VERIFICATION' || r.status === 'PENDING').length;
     setPendingCount(count);
-  }, [getStoredRecords]);
+  }, [canViewOversight, getStoredRecords]);
 
-  // ── Fetch Verification Records ──────────────────────────────
+  // ── Fetch Verification Records (Strictly Role-Scoped) ────────
   const fetchVerifications = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
-    let records = [];
+    let oversightRecords = [];
+    let oversightApiOk = false;
+    let myRecords = [];
+    let myApiOk = false;
 
-    try {
-      const endpoint = isApprover
-        ? (API_ENDPOINTS.CLIENT_VERIFICATION_ALL || API_ENDPOINTS.CLIENT_VERIFICATION_REQUESTS)
-        : API_ENDPOINTS.CLIENT_VERIFICATION_MY;
+    const token = getValidJwtToken();
+    const canCallApi = Boolean(token && token !== lastRejectedVerificationToken);
 
-      const response = await axios.get(endpoint, { headers: getAuthHeaders() });
-      if (response.data) {
-        records = Array.isArray(response.data)
-          ? response.data
-          : (response.data.response || response.data.data || []);
+    if (canViewOversight && canCallApi) {
+      try {
+        const endpoint = isAdmin
+          ? API_ENDPOINTS.CLIENT_VERIFICATION_ALL
+          : API_ENDPOINTS.CLIENT_VERIFICATION_REQUESTS;
+        const cacheKey = `${token}:${endpoint}`;
+        if (!inFlightOversightVerifications || inFlightOversightVerifications.key !== cacheKey) {
+          const reqPromise = axios
+            .get(endpoint, { headers: getAuthHeaders() })
+            .finally(() => {
+              if (inFlightOversightVerifications?.promise === reqPromise) {
+                inFlightOversightVerifications = null;
+              }
+            });
+          inFlightOversightVerifications = { key: cacheKey, promise: reqPromise };
+        }
+        const response = await inFlightOversightVerifications.promise;
+        if (response.data !== undefined) {
+          const raw = Array.isArray(response.data)
+            ? response.data
+            : (response.data.response || response.data.data || []);
+          oversightRecords = Array.isArray(raw) ? raw : [];
+          rawOversightRecordsRef.current = oversightRecords;
+          oversightApiOk = true;
+        }
+      } catch (err) {
+        if (err?.response?.status === 401 || err?.response?.status === 403) {
+          lastRejectedVerificationToken = token;
+        }
+        // Fallback to role-scoped local cache below
       }
-    } catch (err) {
-      // Read from local cache
     }
 
-    if (!records || records.length === 0) {
-      records = getStoredRecords();
+    if (token && token !== lastRejectedVerificationToken) {
+      try {
+        if (!inFlightMyVerifications || inFlightMyVerifications.token !== token) {
+          const reqPromise = axios
+            .get(API_ENDPOINTS.CLIENT_VERIFICATION_MY, {
+              headers: getAuthHeaders(),
+            })
+            .finally(() => {
+              if (inFlightMyVerifications?.promise === reqPromise) {
+                inFlightMyVerifications = null;
+              }
+            });
+          inFlightMyVerifications = { token, promise: reqPromise };
+        }
+        const myRes = await inFlightMyVerifications.promise;
+        if (myRes.data !== undefined) {
+          const rawMy = Array.isArray(myRes.data)
+            ? myRes.data
+            : (myRes.data.response || myRes.data.data || []);
+          const normalizedMy = Array.isArray(rawMy) ? rawMy : [];
+          rawMyRecordsRef.current = normalizedMy;
+          myRecords = normalizedMy.filter(item => isRecordOwnedByUser(item, userCtxRef.current));
+          myApiOk = true;
+        }
+      } catch (err) {
+        if (err?.response?.status === 401 || err?.response?.status === 403) {
+          lastRejectedVerificationToken = token;
+        }
+        // Fallback to own local cache below
+      }
     }
 
-    setVerifications(records);
+    const activeUserCtx = userCtxRef.current;
+    const activeEmployeesMap = employeesMapRef.current;
+    const stored = (!oversightApiOk || !myApiOk) ? getStoredRecords() : [];
+
+    if (!myApiOk) {
+      myRecords = stored.filter(item => isRecordOwnedByUser(item, activeUserCtx));
+    }
+
+    if (canViewOversight) {
+      if (!oversightApiOk) {
+        oversightRecords = scopeStoredRecordsForRole(stored, activeUserCtx, activeEmployeesMap);
+      } else if (isHr) {
+        // Ensure HR never sees self-requests or Admin/other-HR requests in employee approval queues
+        oversightRecords = oversightRecords.filter(item => !isRecordOwnedByUser(item, activeUserCtx));
+      }
+      setVerifications(oversightRecords);
+    } else {
+      // Individual employee / manager: only own submissions
+      setVerifications(myRecords);
+    }
+
+    setMyOwnVerifications(myRecords);
     if (!silent) setLoading(false);
-  }, [isApprover, getStoredRecords]);
+  }, [canViewOversight, isAdmin, isHr, getStoredRecords]);
+
+  // Re-scope already-fetched records locally when profile/directory resolves (without extra API calls)
+  useEffect(() => {
+    if (Array.isArray(rawMyRecordsRef.current)) {
+      const scopedMy = rawMyRecordsRef.current.filter(item => isRecordOwnedByUser(item, userCtx));
+      setMyOwnVerifications(scopedMy);
+      if (!canViewOversight) {
+        setVerifications(scopedMy);
+      }
+    }
+    if (canViewOversight && Array.isArray(rawOversightRecordsRef.current)) {
+      const scopedOversight = isHr
+        ? rawOversightRecordsRef.current.filter(item => !isRecordOwnedByUser(item, userCtx))
+        : rawOversightRecordsRef.current;
+      setVerifications(scopedOversight);
+    }
+  }, [userCtx, employeesMap, canViewOversight, isHr]);
 
   // Initial load + Real-Time Sync Listeners
   useEffect(() => {
     fetchVerifications();
     fetchPendingCount();
 
+    let pollInterval = null;
+
     // Listen to changes made by other HRs or other tabs
     const handleSyncUpdate = () => {
+      const token = getValidJwtToken();
+      if (!token || token === lastRejectedVerificationToken) {
+        if (pollInterval) {
+          clearInterval(pollInterval);
+          pollInterval = null;
+        }
+        return;
+      }
       fetchPendingCount();
       fetchVerifications(true);
     };
@@ -232,7 +394,13 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
     window.addEventListener('focus', handleSyncUpdate);
 
     // Periodic polling every 10 seconds to ensure multi-HR counters stay in exact sync
-    const pollInterval = setInterval(() => {
+    pollInterval = setInterval(() => {
+      const token = getValidJwtToken();
+      if (!token || token === lastRejectedVerificationToken) {
+        clearInterval(pollInterval);
+        pollInterval = null;
+        return;
+      }
       fetchPendingCount();
     }, 10000);
 
@@ -240,7 +408,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
       window.removeEventListener('hrms_client_verification_updated', handleSyncUpdate);
       window.removeEventListener('storage', handleSyncUpdate);
       window.removeEventListener('focus', handleSyncUpdate);
-      clearInterval(pollInterval);
+      if (pollInterval) clearInterval(pollInterval);
     };
   }, [fetchVerifications, fetchPendingCount]);
 
@@ -409,6 +577,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
     try {
       let createdId = Date.now();
       let createdStatus = 'PENDING_VERIFICATION';
+      let apiSaved = false;
 
       try {
         const response = await axios.post(
@@ -416,16 +585,20 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
           payload,
           { headers: getAuthHeaders() }
         );
+        apiSaved = true;
         if (response.data) {
           if (response.data.requestId) createdId = response.data.requestId;
           if (response.data.status) createdStatus = response.data.status;
         }
       } catch (apiErr) {
-        // Persist locally
+        if (apiErr?.response && apiErr.response.status >= 400 && apiErr.response.status !== 404) {
+          throw apiErr;
+        }
       }
 
       const newRecord = {
         id: createdId,
+        employeeId: userCtx.employeeId || undefined,
         clientName: payload.clientName,
         projectName: payload.projectName || '',
         siteLocation: payload.siteLocation,
@@ -434,16 +607,28 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
         dates: payload.dates,
         status: createdStatus,
         submittedBy: currentUsername,
-        submittedByName: user?.name || employeeProfile?.fullName || currentUsername.split('@')[0],
+        submittedByName: userCtx.name || currentUsername.split('@')[0],
         employeeCode: employeeProfile?.employeeCode || employeeProfile?.code || '',
-        department: employeeProfile?.departmentName || employeeProfile?.department?.name || '',
+        roleName: effectiveRole,
+        departmentId: userCtx.departmentId ?? undefined,
+        department: userCtx.departmentName || '',
+        branchId: userCtx.branchId ?? undefined,
+        branch: userCtx.branchName || '',
         submittedAt: new Date().toISOString(),
         rejectionReason: '',
       };
 
-      const updatedList = [newRecord, ...verifications];
-      setVerifications(updatedList);
-      saveStoredRecords(updatedList);
+      const updatedMyList = [newRecord, ...myOwnVerifications];
+      setMyOwnVerifications(updatedMyList);
+      if (!canViewOversight) {
+        setVerifications(updatedMyList);
+      }
+      if (!apiSaved) {
+        const storedAll = getStoredRecords();
+        saveStoredRecords([newRecord, ...storedAll]);
+      } else {
+        fetchVerifications(true);
+      }
       broadcastSync();
 
       toast.success('Request Submitted', `Client site work submitted for ${selectedDates.length} date(s). Awaiting HR verification.`);
@@ -460,8 +645,8 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
       setFormErrors({});
       fetchPendingCount();
 
-      // Switch to my-requests if employee
-      if (!isApprover) {
+      // Switch to my-requests for individual employee
+      if (!canViewOversight) {
         setActiveTab('my-requests');
       }
     } catch (error) {
@@ -471,25 +656,29 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
     }
   };
 
-  // ── HR Review: Approve ──────────────────────────────────────
+  // ── HR Review: Approve (HR Only) ────────────────────────────
   const handleConfirmApprove = async () => {
-    if (!approveModalItem) return;
+    if (!canApprove || !approveModalItem) return;
     setActionLoading(true);
 
     try {
       const reviewPayload = {
-        decision: 'APPROVED',
+        decision: 'APPROVE',
         rejectionReason: approveRemarks.trim() || undefined,
       };
 
+      let apiReviewed = false;
       try {
-        await axios.post(
+        await axios.put(
           API_ENDPOINTS.CLIENT_VERIFICATION_REVIEW(approveModalItem.id),
           reviewPayload,
           { headers: getAuthHeaders() }
         );
+        apiReviewed = true;
       } catch (apiErr) {
-        // Fallback locally
+        if (apiErr?.response && apiErr.response.status !== 404) {
+          throw apiErr;
+        }
       }
 
       // Automatically register attendance as PRESENT in hrms_onsite_attendance
@@ -509,7 +698,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
 
       const empIdent = (approveModalItem.submittedBy || 'employee').toLowerCase();
       const meta = getEmployeeMeta(approveModalItem);
-      const empName = meta?.displayName || meta?.name || approveModalItem.submittedByName || empIdent;
+      const empName = meta?.name || approveModalItem.submittedByName || empIdent;
       const empId = meta?.id || approveModalItem.employeeId || approveModalItem.id;
 
       try {
@@ -544,8 +733,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
         console.error('Error saving on-site attendance:', storageErr);
       }
 
-      // Update local verification record
-      const updatedList = verifications.map(item => {
+      const patchItem = (item) => {
         if (item.id === approveModalItem.id) {
           return {
             ...item,
@@ -556,11 +744,15 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
           };
         }
         return item;
-      });
+      };
 
-      setVerifications(updatedList);
-      saveStoredRecords(updatedList);
-      broadcastSync(); // Sync counter across other HRs immediately
+      setVerifications(prev => prev.map(patchItem));
+      if (!apiReviewed) {
+        saveStoredRecords(getStoredRecords().map(patchItem));
+      } else {
+        fetchVerifications(true);
+      }
+      broadcastSync();
 
       setApproveModalItem(null);
       setApproveRemarks('');
@@ -573,9 +765,9 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
     }
   };
 
-  // ── HR Review: Reject ───────────────────────────────────────
+  // ── HR Review: Reject (HR Only) ─────────────────────────────
   const handleConfirmReject = async () => {
-    if (!rejectModalItem) return;
+    if (!canApprove || !rejectModalItem) return;
     if (!rejectionReason.trim()) {
       toast.warning('Reason Required', 'Please provide a brief reason for rejecting this client site work request.');
       return;
@@ -584,21 +776,25 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
 
     try {
       const reviewPayload = {
-        decision: 'REJECTED',
+        decision: 'REJECT',
         rejectionReason: rejectionReason.trim(),
       };
 
+      let apiReviewed = false;
       try {
-        await axios.post(
+        await axios.put(
           API_ENDPOINTS.CLIENT_VERIFICATION_REVIEW(rejectModalItem.id),
           reviewPayload,
           { headers: getAuthHeaders() }
         );
+        apiReviewed = true;
       } catch (apiErr) {
-        // Fallback locally
+        if (apiErr?.response && apiErr.response.status !== 404) {
+          throw apiErr;
+        }
       }
 
-      const updatedList = verifications.map(item => {
+      const patchItem = (item) => {
         if (item.id === rejectModalItem.id) {
           return {
             ...item,
@@ -609,11 +805,15 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
           };
         }
         return item;
-      });
+      };
 
-      setVerifications(updatedList);
-      saveStoredRecords(updatedList);
-      broadcastSync(); // Sync counter across other HRs immediately
+      setVerifications(prev => prev.map(patchItem));
+      if (!apiReviewed) {
+        saveStoredRecords(getStoredRecords().map(patchItem));
+      } else {
+        fetchVerifications(true);
+      }
+      broadcastSync();
 
       setRejectModalItem(null);
       setRejectionReason('');
@@ -626,18 +826,24 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
     }
   };
 
-  // ── Helper: Employee Metadata ───────────────────────────────
-  const getEmployeeMeta = (item) => {
-    const raw = (item.submittedBy || '').toLowerCase();
-    const rawName = (item.submittedByName || '').toLowerCase();
-    const fromMap = employeesMap[raw] || employeesMap[rawName];
+  // ── Helper: Employee & Reviewer Metadata ────────────────────
+  const getEmployeeMeta = useCallback((item) => {
+    const fromMap = findEmployeeMetaForRecord(item, employeesMap);
     return {
+      id: item.employeeId || fromMap?.id,
       name: item.submittedByName || fromMap?.displayName || item.submittedBy || 'Employee',
       code: item.employeeCode || fromMap?.employeeCode || fromMap?.code || '--',
       dept: item.department || fromMap?.departmentName || fromMap?.department?.name || 'Operations',
       email: item.submittedBy || fromMap?.email || '--',
     };
-  };
+  }, [employeesMap]);
+
+  const getReviewerLabel = useCallback((reviewedBy) => {
+    if (!reviewedBy) return '';
+    const key = normStr(reviewedBy);
+    const meta = employeesMap[key];
+    return meta?.displayName || reviewedBy;
+  }, [employeesMap]);
 
   // ── Filtered & Paginated Lists ──────────────────────────────
   const pendingRequests = useMemo(() => {
@@ -653,17 +859,14 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
   }, [verifications]);
 
   const mySubmissions = useMemo(() => {
-    return verifications.filter(item => {
-      const sub = (item.submittedBy || '').toLowerCase();
-      return sub === currentUsername || (!sub && !isApprover);
-    });
-  }, [verifications, currentUsername, isApprover]);
+    return myOwnVerifications.filter(item => isRecordOwnedByUser(item, userCtx));
+  }, [myOwnVerifications, userCtx]);
 
   const displayedList = useMemo(() => {
     let list = [];
-    if (activeTab === 'approvals') {
+    if (activeTab === 'approvals' && canApprove) {
       list = pendingRequests;
-    } else if (activeTab === 'all-records') {
+    } else if (activeTab === 'all-records' && canViewOversight) {
       list = verifications;
     } else if (activeTab === 'my-requests') {
       list = mySubmissions;
@@ -691,13 +894,13 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
           (item.contactPerson || '').toLowerCase().includes(q) ||
           meta.name.toLowerCase().includes(q) ||
           meta.code.toLowerCase().includes(q) ||
-          (item.dates || []).some(d => d.includes(q))
+          (item.dates || []).some(d => String(d).includes(q))
         );
       });
     }
 
     return list;
-  }, [activeTab, pendingRequests, verifications, mySubmissions, statusFilter, searchTerm]);
+  }, [activeTab, canApprove, canViewOversight, pendingRequests, verifications, mySubmissions, statusFilter, searchTerm, getEmployeeMeta]);
 
   // Pagination
   const totalPages = Math.ceil(displayedList.length / ROWS_PER_PAGE) || 1;
@@ -833,7 +1036,15 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
                   Client Site Work & On-Duty Regularization
                 </h1>
                 <p style={{ margin: '3px 0 0 0', fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>
-                  Log visits performed at client facilities. Once approved by HR, dates are marked as <strong>Present (9.0 hrs)</strong> in your attendance.
+                  {isHr && (
+                    <>Review, approve, or reject on-duty client site visits for <strong>your assigned employees</strong>.</>
+                  )}
+                  {isAdmin && (
+                    <>View all employee client site work submissions and track <strong>HR approval or rejection</strong> status (read-only).</>
+                  )}
+                  {!isHr && !isAdmin && (
+                    <>Log visits performed at client facilities. Once approved by HR, dates are marked as <strong>Present (9.0 hrs)</strong> in your attendance.</>
+                  )}
                 </p>
               </div>
             </div>
@@ -894,14 +1105,21 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
           paddingTop: '18px',
           borderTop: '1px solid var(--border-light, #f1f5f9)'
         }}>
-          {isApprover ? (
+          {canViewOversight ? (
             <>
-              {/* HR / Admin Stat Cards */}
+              {/* HR / Admin Stat Cards (Admin is Read-Only; HR Approves/Rejects) */}
               <div
-                onClick={() => setActiveTab('approvals')}
+                onClick={() => {
+                  if (isHr) {
+                    setActiveTab('approvals');
+                  } else {
+                    setActiveTab('all-records');
+                    setStatusFilter('PENDING');
+                  }
+                }}
                 style={{
-                  background: activeTab === 'approvals' ? '#fff1f2' : '#f8fafc',
-                  border: activeTab === 'approvals' ? '1.5px solid #fda4af' : '1px solid #e2e8f0',
+                  background: (isHr ? activeTab === 'approvals' : (activeTab === 'all-records' && statusFilter === 'PENDING')) ? '#fff1f2' : '#f8fafc',
+                  border: (isHr ? activeTab === 'approvals' : (activeTab === 'all-records' && statusFilter === 'PENDING')) ? '1.5px solid #fda4af' : '1px solid #e2e8f0',
                   borderRadius: '12px',
                   padding: '14px 18px',
                   cursor: 'pointer',
@@ -910,7 +1128,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: '11px', fontWeight: 700, color: '#e11d48', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    Pending Verification
+                    {isHr ? 'Pending Verification' : 'Pending HR Review'}
                   </span>
                   <FaClock color="#e11d48" size={14} />
                 </div>
@@ -918,7 +1136,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
                   {pendingRequests.length}
                 </div>
                 <span style={{ fontSize: '11px', color: '#881337' }}>
-                  Awaiting your approval
+                  {isHr ? 'Awaiting your approval' : 'Awaiting HR approval or rejection'}
                 </span>
               </div>
 
@@ -934,7 +1152,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: '11px', fontWeight: 700, color: '#15803d', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    Total Approved
+                    {isHr ? 'Total Approved' : 'HR Approved'}
                   </span>
                   <FaCheckCircle color="#15803d" size={14} />
                 </div>
@@ -942,7 +1160,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
                   {approvedRequests.length}
                 </div>
                 <span style={{ fontSize: '11px', color: '#14532d' }}>
-                  Credited as Present attendance
+                  {isHr ? 'Credited as Present attendance' : 'Approved by HR • Present'}
                 </span>
               </div>
 
@@ -958,7 +1176,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: '11px', fontWeight: 700, color: '#b91c1c', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    Rejected Requests
+                    {isHr ? 'Rejected Requests' : 'HR Rejected'}
                   </span>
                   <FaTimesCircle color="#b91c1c" size={14} />
                 </div>
@@ -966,7 +1184,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
                   {rejectedRequests.length}
                 </div>
                 <span style={{ fontSize: '11px', color: '#7f1d1d' }}>
-                  Visit requests declined
+                  {isHr ? 'Visit requests declined' : 'Rejected by HR'}
                 </span>
               </div>
 
@@ -982,7 +1200,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: '11px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    All Site Work Logs
+                    {isHr ? 'Employee Submissions' : 'All Submissions'}
                   </span>
                   <FaFileAlt color="#475569" size={14} />
                 </div>
@@ -990,7 +1208,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
                   {verifications.length}
                 </div>
                 <span style={{ fontSize: '11px', color: '#64748b' }}>
-                  Complete audit trail
+                  {isHr ? 'Your assigned employees' : 'All employee site work logs'}
                 </span>
               </div>
             </>
@@ -1083,66 +1301,66 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
         overflowX: 'auto',
         paddingBottom: '2px'
       }}>
-        {isApprover && (
-          <>
-            <button
-              onClick={() => setActiveTab('approvals')}
-              style={{
-                padding: '10px 18px',
-                border: 'none',
-                background: 'transparent',
-                cursor: 'pointer',
-                fontSize: '13px',
-                fontWeight: activeTab === 'approvals' ? 700 : 500,
-                color: activeTab === 'approvals' ? 'var(--accent-indigo, #9d174d)' : 'var(--text-secondary, #475569)',
-                borderBottom: activeTab === 'approvals' ? '3px solid var(--accent-indigo, #9d174d)' : '3px solid transparent',
-                marginBottom: '-3px',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                transition: 'all 0.2s ease',
-                whiteSpace: 'nowrap'
-              }}
-            >
-              <FaCheckDouble size={13} />
-              Pending Approvals
-              {pendingRequests.length > 0 && (
-                <span style={{
-                  background: 'var(--accent-indigo, #9d174d)',
-                  color: '#fff',
-                  borderRadius: '10px',
-                  padding: '1px 8px',
-                  fontSize: '11px',
-                  fontWeight: 700
-                }}>
-                  {pendingRequests.length}
-                </span>
-              )}
-            </button>
+        {canApprove && (
+          <button
+            onClick={() => setActiveTab('approvals')}
+            style={{
+              padding: '10px 18px',
+              border: 'none',
+              background: 'transparent',
+              cursor: 'pointer',
+              fontSize: '13px',
+              fontWeight: activeTab === 'approvals' ? 700 : 500,
+              color: activeTab === 'approvals' ? 'var(--accent-indigo, #9d174d)' : 'var(--text-secondary, #475569)',
+              borderBottom: activeTab === 'approvals' ? '3px solid var(--accent-indigo, #9d174d)' : '3px solid transparent',
+              marginBottom: '-3px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              transition: 'all 0.2s ease',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            <FaCheckDouble size={13} />
+            Pending Approvals
+            {pendingRequests.length > 0 && (
+              <span style={{
+                background: 'var(--accent-indigo, #9d174d)',
+                color: '#fff',
+                borderRadius: '10px',
+                padding: '1px 8px',
+                fontSize: '11px',
+                fontWeight: 700
+              }}>
+                {pendingRequests.length}
+              </span>
+            )}
+          </button>
+        )}
 
-            <button
-              onClick={() => setActiveTab('all-records')}
-              style={{
-                padding: '10px 18px',
-                border: 'none',
-                background: 'transparent',
-                cursor: 'pointer',
-                fontSize: '13px',
-                fontWeight: activeTab === 'all-records' ? 700 : 500,
-                color: activeTab === 'all-records' ? 'var(--accent-indigo, #9d174d)' : 'var(--text-secondary, #475569)',
-                borderBottom: activeTab === 'all-records' ? '3px solid var(--accent-indigo, #9d174d)' : '3px solid transparent',
-                marginBottom: '-3px',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                transition: 'all 0.2s ease',
-                whiteSpace: 'nowrap'
-              }}
-            >
-              <FaFileAlt size={13} />
-              All Site Work Records ({verifications.length})
-            </button>
-          </>
+        {canViewOversight && (
+          <button
+            onClick={() => setActiveTab('all-records')}
+            style={{
+              padding: '10px 18px',
+              border: 'none',
+              background: 'transparent',
+              cursor: 'pointer',
+              fontSize: '13px',
+              fontWeight: activeTab === 'all-records' ? 700 : 500,
+              color: activeTab === 'all-records' ? 'var(--accent-indigo, #9d174d)' : 'var(--text-secondary, #475569)',
+              borderBottom: activeTab === 'all-records' ? '3px solid var(--accent-indigo, #9d174d)' : '3px solid transparent',
+              marginBottom: '-3px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              transition: 'all 0.2s ease',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            <FaFileAlt size={13} />
+            {isHr ? `Employee Submissions (${verifications.length})` : `All Submissions (${verifications.length})`}
+          </button>
         )}
 
         <button
@@ -1757,12 +1975,14 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
             <div>
               <h2 style={{ fontSize: '16px', fontWeight: 700, margin: 0, color: 'var(--text-primary, #1e293b)' }}>
                 {activeTab === 'approvals' && 'Pending Client Site Verification Requests'}
-                {activeTab === 'all-records' && 'Complete Client Site Work Verification Log'}
+                {activeTab === 'all-records' && (isHr ? "My Employees' Client Site Work Submissions" : 'All Employee Client Site Work Submissions')}
                 {activeTab === 'my-requests' && 'My Client Site Work Submissions'}
               </h2>
               <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>
-                {activeTab === 'approvals' && 'Review employee on-site visits and verify them to credit Present attendance.'}
-                {activeTab === 'all-records' && 'Audit trail of all client site requests, approved records, and rejected entries.'}
+                {activeTab === 'approvals' && "Review your assigned employees' on-site visits and approve or reject them to regularize attendance."}
+                {activeTab === 'all-records' && (isHr
+                  ? 'Client site requests, approvals, and rejections for employees assigned to you.'
+                  : 'Read-only audit log of all employee client site submissions and HR approval or rejection decisions.')}
                 {activeTab === 'my-requests' && 'Status of your submitted client site visits and attendance regularization.'}
               </p>
             </div>
@@ -1947,7 +2167,17 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
 
                         {/* Status */}
                         <td style={{ padding: '14px 18px', verticalAlign: 'middle' }}>
-                          {renderStatusBadge(item.status)}
+                          <div>{renderStatusBadge(item.status)}</div>
+                          {item.reviewedBy && !isPending && (
+                            <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
+                              HR: {getReviewerLabel(item.reviewedBy)}
+                            </div>
+                          )}
+                          {isAdmin && isPending && (
+                            <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '4px' }}>
+                              Awaiting HR action
+                            </div>
+                          )}
                         </td>
 
                         {/* Actions */}
@@ -1973,7 +2203,7 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
                               <FaEye size={11} /> View
                             </button>
 
-                            {isApprover && isPending && (
+                            {canApprove && isPending && activeTab !== 'my-requests' && (
                               <>
                                 <button
                                   onClick={() => {
@@ -2195,6 +2425,17 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
                 </div>
               </div>
 
+              {detailModalItem.reviewedBy && (
+                <div style={{ marginTop: '14px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '10px 14px', color: '#334155', fontSize: '12px' }}>
+                  <strong>Reviewed By (HR):</strong> {getReviewerLabel(detailModalItem.reviewedBy)}
+                  {detailModalItem.reviewedAt && (
+                    <span style={{ color: '#64748b', marginLeft: '8px' }}>
+                      ({formatDateDisplay(detailModalItem.reviewedAt)})
+                    </span>
+                  )}
+                </div>
+              )}
+
               {detailModalItem.rejectionReason && (
                 <div style={{ marginTop: '14px', background: '#fee2e2', border: '1px solid #fecaca', borderRadius: '8px', padding: '10px 14px', color: '#b91c1c' }}>
                   <strong>HR Remarks / Rejection Reason:</strong>
@@ -2216,9 +2457,9 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
       )}
 
       {/* ═══════════════════════════════════════════════════════ */}
-      {/* MODAL 2: APPROVE CONFIRMATION                          */}
+      {/* MODAL 2: APPROVE CONFIRMATION (HR ONLY)                */}
       {/* ═══════════════════════════════════════════════════════ */}
-      {approveModalItem && (
+      {canApprove && approveModalItem && (
         <div style={{
           position: 'fixed',
           inset: 0,
@@ -2306,9 +2547,9 @@ const ClientSiteWork = ({ user, defaultTab, embedded = false, onBackToAttendance
       )}
 
       {/* ═══════════════════════════════════════════════════════ */}
-      {/* MODAL 3: REJECT CONFIRMATION                           */}
+      {/* MODAL 3: REJECT CONFIRMATION (HR ONLY)                 */}
       {/* ═══════════════════════════════════════════════════════ */}
-      {rejectModalItem && (
+      {canApprove && rejectModalItem && (
         <div style={{
           position: 'fixed',
           inset: 0,
