@@ -8,7 +8,7 @@ import {
 } from 'react-icons/fa';
 import { toast } from '../components/Toast'; 
 import LoadingSpinner from '../components/LoadingSpinner';
-import { BASE_URL, STORAGE_KEYS, API_ENDPOINTS } from '../config/api.config';
+import { BASE_URL, STORAGE_KEYS, API_ENDPOINTS, getAuthHeaders } from '../config/api.config';
 import { getNormalizedRole as resolveNormalizedRole, normalizeRole } from '../Task/taskAccess';
 import { getMyOrgScope, getStoredUser } from '../Task/taskScope';
 import axios from 'axios';
@@ -391,10 +391,7 @@ const resetExperienceForm = () => {
 
   const getAuthToken = () => localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
   const axiosConfig = {
-    headers: {
-      Authorization: `Bearer ${getAuthToken()}`,
-      'Content-Type': 'application/json'
-    }
+    headers: getAuthHeaders()
   };
 
   // ──────────────── FETCH ALL EMPLOYEES ────────────────
@@ -1135,34 +1132,53 @@ const resetExperienceForm = () => {
 
     try {
       const employeeData = {
-        name: formData.name.trim(),
-        email: formData.email.trim(),
-        phone: formData.phone,
-        joiningDate: formData.joiningDate,
-        roleId: parseInt(formData.roleId),
-        departmentId: parseInt(formData.departmentId),
-        branchId: parseInt(formData.branchId),
-        gradeId: formData.gradeId ? parseInt(formData.gradeId) : null,
-        address: formData.address.trim(),
-        profilePicture: formData.profilePicture,
-        bankAccount: formData.bankAccount,
-        uan: formData.uan,
-        pan: formData.pan,
-        designationId: parseInt(formData.designationId),
-        marriedStatus: marriedStatus,
-        childrenCount: parseInt(childrenCount) || 0,
-        childrenNames: childrenNames.filter(name => name.trim() !== ''),
-        qualifications: qualifications,
-        experiences: experiences,
-        fatherName: fatherName,
-        motherName: motherName,
-        nomineeList: nomineeList.map(n => ({
-          serialNo: n.serialNo,
-          name: n.name,
-          relation: n.relation,
-          phone: n.phone
-        }))
-      };
+  name: formData.name.trim(),
+  email: formData.email.trim(),
+  phone: formData.phone,
+  joiningDate: formData.joiningDate || null,
+  roleId: parseInt(formData.roleId),
+  departmentId: parseInt(formData.departmentId),
+  branchId: parseInt(formData.branchId),
+  designationId: parseInt(formData.designationId),
+  gradeId: formData.gradeId ? parseInt(formData.gradeId) : null,
+  address: formData.address.trim(),
+  profilePicture: formData.profilePicture,
+  bankAccount: formData.bankAccount,
+  uan: formData.uan,
+  pan: formData.pan,
+
+  marriedStatus: marriedStatus || null,
+  childrenCount: parseInt(childrenCount) || 0,
+  childrenNames: childrenNames.filter(n => n.trim() !== '').map(n => n.trim()),
+  fatherName: fatherName,
+  motherName: motherName,
+
+  qualifications: qualifications.map(q => ({
+    level: q.level,
+    degree: q.degree || null,
+    board: q.board || null,
+    university: q.university || null,
+    institution: q.university || null,
+    year: q.year ? parseInt(q.year) : null,
+    cgpa: q.cgpa ? String(q.cgpa) : null,
+    percentage: q.percentage ? String(q.percentage) : null,
+    grade: q.grade || null
+  })),
+
+  experiences: experiences.map(e => ({
+    company: e.company,
+    position: e.position,
+    startDate: e.startDate || null,
+    endDate: e.endDate || null
+  })),
+
+  nomineeList: nomineeList.map(n => ({
+    serialNo: n.serialNo,
+    name: n.name,
+    relation: n.relation,
+    phone: n.phone
+  }))
+};
 
       if (editMode) {
         const res = await axios.put(
@@ -1217,55 +1233,104 @@ const resetExperienceForm = () => {
   };
 
   // ─── EDIT HANDLER ────────────────────────────────────────────────────
-  const handleEdit = (emp) => {
-    setSelectedEmployee(emp);
-    const fd = {
-      name: cleanName(emp.name || ''), email: emp.email || '', password: '',
-      phone: emp.phone || '', joiningDate: emp.joiningDate || '',
-      roleId: '', departmentId: '', branchId: '', gradeId: '',
-      address: emp.address || '', profilePicture: emp.profilePicture || '',
-      bankAccount: emp.bankAccount || '', uan: emp.uan || '', pan: emp.pan || '',
-      designationId: ''
-    };
+ const handleEdit = async (emp) => {
+  setSelectedEmployee(emp);
 
-    if (emp.designationId) {
-      fd.designationId = emp.designationId;
-    } else if (emp.designation) {
-      const match = designations.find(d => d.designationName === emp.designation);
-      if (match) fd.designationId = match.id;
-      else {
-        toast.warning('Designation Mismatch', 'Could not find matching designation ID. Please reselect.');
-      }
+  // Full profile API se data lo (IDs + family + qualifications + experiences + nominees)
+  let p = emp;
+  try {
+    const res = await axios.get(
+      `${BASE_URL}/api/employees/profile/${encodeURIComponent(emp.email)}`,
+      axiosConfig
+    );
+    if (res.data?.status === 200 && res.data?.response) {
+      p = { ...emp, ...res.data.response };
     }
+  } catch (err) {
+    console.error('Profile load error:', err);
+    toast.warning('Profile', 'Could not load full profile, using list data');
+  }
 
-    if (emp.branchName) {
-      const branch = branches.find(b => b.name === emp.branchName);
-      if (branch) { fd.branchId = branch.id; filterDepartmentsByBranch(branch.id); }
-    }
-    if (emp.departmentName) {
-      const dept = allDepartments.find(d => d.name === emp.departmentName);
-      if (dept) fd.departmentId = dept.id;
-    }
-    if (emp.roleName) {
-      const role = roles.find(r => r.name === emp.roleName);
-      if (role) fd.roleId = role.id;
-    }
-    if (emp.gradeId) {
-      fd.gradeId = emp.gradeId;
-    }
-    setFormData(fd); setErrors({}); setTouched({});
-    setEditMode(true); setView('form');
-    
-    // Load family data
-    setMarriedStatus(emp.marriedStatus || '');
-    setChildrenCount(emp.childrenCount || 0);
-    setChildrenNames(emp.childrenNames || []);
-    if (emp.qualifications) setQualifications(emp.qualifications);
-    if (emp.experiences) setExperiences(emp.experiences);
-    setFatherName(emp.fatherName || '');
-    setMotherName(emp.motherName || '');
-    setNomineeList(emp.nomineeList || []);
+  const fd = {
+    name: cleanName(p.name || ''),
+    email: p.email || '',
+    password: '',
+    phone: p.phone || '',
+    joiningDate: p.joiningDate || '',
+    roleId: p.roleId ?? '',
+    departmentId: p.departmentId ?? '',
+    branchId: p.branchId ?? '',
+    gradeId: p.gradeId ?? '',
+    address: p.address || '',
+    profilePicture: p.profilePicture || '',
+    bankAccount: p.bankAccount || '',
+    uan: p.uan || '',
+    pan: p.pan || '',
+    designationId: p.designationId ?? ''
   };
+
+  // Fallback: agar IDs na mili to naam se match karo
+  if (!fd.branchId && p.branchName) {
+    const b = branches.find(x => x.name === p.branchName);
+    if (b) fd.branchId = b.id;
+  }
+  if (!fd.departmentId && p.departmentName) {
+    const d = allDepartments.find(x => x.name === p.departmentName);
+    if (d) fd.departmentId = d.id;
+  }
+  if (!fd.roleId && p.roleName) {
+    const r = roles.find(x => x.name === p.roleName);
+    if (r) fd.roleId = r.id;
+  }
+  if (!fd.designationId && p.designation) {
+    const ds = designations.find(x => x.designationName === p.designation);
+    if (ds) fd.designationId = ds.id;
+  }
+  if (fd.branchId) filterDepartmentsByBranch(fd.branchId);
+
+  // Family
+  const names = Array.isArray(p.childrenNames) ? p.childrenNames : [];
+  setMarriedStatus(p.marriedStatus || '');
+  setChildrenNames(names);
+  setChildrenCount(p.childrenCount ?? names.length);
+  setFatherName(p.fatherName || '');
+  setMotherName(p.motherName || '');
+
+  // Qualifications (purane "institution" ko "university" mein map karo)
+  setQualifications((p.qualifications || []).map(q => ({
+    level: q.level || '',
+    year: q.year ?? '',
+    degree: q.degree || '',
+    board: q.board || '',
+    university: q.university || q.institution || '',
+    cgpa: q.cgpa ?? '',
+    percentage: q.percentage ?? '',
+    grade: q.grade || ''
+  })));
+
+  // Experiences
+  setExperiences((p.experiences || []).map(e => ({
+    company: e.company || '',
+    position: e.position || '',
+    startDate: e.startDate || '',
+    endDate: e.endDate || ''
+  })));
+
+  // Nominees
+  setNomineeList((p.nomineeList || []).map((n, i) => ({
+    serialNo: n.serialNo ?? i + 1,
+    name: n.name || '',
+    relation: n.relation || '',
+    phone: n.phone || ''
+  })));
+
+  setFormData(fd);
+  setErrors({});
+  setTouched({});
+  setEditMode(true);
+  setView('form');
+};
+
 
   const resetForm = () => {
     setFormData({
