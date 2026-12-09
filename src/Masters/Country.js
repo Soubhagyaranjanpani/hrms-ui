@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   FaSearch, FaEdit, FaArrowLeft, FaSave, FaExclamationCircle,
-  FaUserPlus, FaTimes, FaTrash
+  FaUserPlus, FaTimes
 } from "react-icons/fa";
-import { toast } from "../components/Toast";
+import axios from 'axios';
+import { toast } from '../components/Toast';
+import { BASE_URL, STORAGE_KEYS } from '../config/api.config';
 
 /* ─── Validation Rules ─── */
 const RULES = {
@@ -42,41 +44,18 @@ const FieldError = ({ msg }) =>
     </span>
   ) : null;
 
-const CharCount = ({ value, max }) => {
-  const len = (value || "").length;
-  const warn = len > max * 0.85;
-  return (
-    <span className="char-count" style={{ color: warn ? "#f97316" : "#8b92b8" }}>
-      {len}/{max}
-    </span>
-  );
-};
-
-// ─── DUMMY DATA ───
-const INITIAL_COUNTRIES = [
-  { id: 1, countryName: "India", countryCode: "IN", status: "y" },
-  { id: 2, countryName: "United States", countryCode: "US", status: "y" },
-  { id: 3, countryName: "United Kingdom", countryCode: "GB", status: "y" },
-  { id: 4, countryName: "Australia", countryCode: "AU", status: "y" },
-  { id: 5, countryName: "Canada", countryCode: "CA", status: "y" },
-  { id: 6, countryName: "Germany", countryCode: "DE", status: "n" },
-  { id: 7, countryName: "France", countryCode: "FR", status: "n" },
-  { id: 8, countryName: "Japan", countryCode: "JP", status: "y" },
-  { id: 9, countryName: "China", countryCode: "CN", status: "n" },
-  { id: 10, countryName: "Brazil", countryCode: "BR", status: "y" },
-];
-
 const Country = () => {
   const [view, setView] = useState("list");
   const [editMode, setEditMode] = useState(false);
   const [selectedCountry, setSelectedCountry] = useState(null);
 
-  const [countries, setCountries] = useState(INITIAL_COUNTRIES);
+  const [countries, setCountries] = useState([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [statusUpdating, setStatusUpdating] = useState(false);
 
   const [page, setPage] = useState(0);
-  const [rowsPerPage, setRowsPerPage] = useState(5);
+  const [rowsPerPage] = useState(5);
   const [searchName, setSearchName] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
@@ -87,8 +66,84 @@ const Country = () => {
   const [errors, setErrors] = useState({});
   const [touched, setTouched] = useState({});
 
+  // ============================================
+  // AUTH HELPERS
+  // ============================================
+  const getAuthToken = () => localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
+  const axiosConfig = {
+    headers: {
+      Authorization: `Bearer ${getAuthToken()}`,
+      'Content-Type': 'application/json'
+    }
+  };
+
+  const ensureToken = () => {
+    if (!getAuthToken()) {
+      toast.error('Authentication Required', 'Please login to continue');
+      return false;
+    }
+    return true;
+  };
+
+  // ============================================
+  // VALIDATE ENTIRE FORM
+  // ============================================
+  const validateForm = () => {
+    const newErrors = {
+      countryName: validate('countryName', formData.countryName),
+      countryCode: validate('countryCode', formData.countryCode),
+    };
+    setErrors(newErrors);
+    setTouched({ countryName: true, countryCode: true });
+    return !newErrors.countryName && !newErrors.countryCode;
+  };
+
+  // ============================================
+  // FETCH COUNTRIES
+  // ============================================
+  const fetchCountries = useCallback(async () => {
+    if (!ensureToken()) return;
+    setLoading(true);
+    try {
+      const res = await axios.get(
+        `${BASE_URL}/api/recuirment/fetchallCountry`,
+        axiosConfig
+      );
+      const list = Array.isArray(res.data) ? res.data : (res.data?.response || []);
+
+      const mapped = list.map((item) => {
+        const isActive =
+          String(item.status ?? '').toLowerCase() === 'y' ||
+          item.status === true ||
+          String(item.status ?? '').toLowerCase() === 'active';
+
+        return {
+          id: item.id,
+          countryName: item.countryName || item.countryname || '',
+          countryCode: item.countryCode || item.countrycode || '',
+          status: isActive ? 'y' : 'n',
+          createdBy: item.lastChangeBy || item.createdBy || '—',
+          modifiedDate: item.lastChangeAt || item.modifiedDate || null,
+        };
+      });
+
+      setCountries(mapped);
+    } catch (err) {
+      console.error('🔴 [fetchCountries] error:', err);
+      toast.error('Error', err.response?.data?.message || 'Failed to fetch countries');
+      setCountries([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // ─── INITIAL LOAD ───
+  useEffect(() => {
+    fetchCountries();
+  }, [fetchCountries]);
+
   // ─── SEARCH DEBOUNCE ───
-  useState(() => {
+  useEffect(() => {
     const t = setTimeout(() => {
       setDebouncedSearch(searchName);
       setPage(0);
@@ -98,10 +153,14 @@ const Country = () => {
 
   // ─── FILTER + SORT ───
   const filteredCountries = countries
-    .filter((c) =>
-      c.countryName?.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-      c.countryCode?.toLowerCase().includes(debouncedSearch.toLowerCase())
-    )
+    .filter((c) => {
+      const q = debouncedSearch.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        String(c.countryName || "").toLowerCase().includes(q) ||
+        String(c.countryCode || "").toLowerCase().includes(q)
+      );
+    })
     .sort((a, b) => {
       if (a.status === "y" && b.status === "n") return -1;
       if (a.status === "n" && b.status === "y") return 1;
@@ -113,10 +172,15 @@ const Country = () => {
   const startIndex = page * rowsPerPage;
   const currentCountries = filteredCountries.slice(startIndex, startIndex + rowsPerPage);
 
+  useEffect(() => {
+    if (totalPages > 0 && page >= totalPages) {
+      setPage(totalPages - 1);
+    }
+  }, [page, totalPages]);
+
   // ─── FORM HANDLERS ───
   const handleChange = (field, value) => {
-    const updated = { ...formData, [field]: value };
-    setFormData(updated);
+    setFormData((prev) => ({ ...prev, [field]: value }));
     if (touched[field]) {
       setErrors((prev) => ({ ...prev, [field]: validate(field, value) }));
     }
@@ -135,50 +199,62 @@ const Country = () => {
     setSelectedCountry(null);
   };
 
-  // ─── CRUD OPERATIONS ───
-  const handleSubmit = (e) => {
+  // ============================================
+  // SUBMIT (Create / Update)
+  // ============================================
+  const handleSubmit = async (e) => {
     e.preventDefault();
-
-    const errName = validate("countryName", formData.countryName);
-    const errCode = validate("countryCode", formData.countryCode);
-    setTouched({ countryName: true, countryCode: true });
-    setErrors({ countryName: errName, countryCode: errCode });
-    if (errName || errCode) {
-      toast.warning("Validation Error", "Please fix the highlighted fields");
+    if (!ensureToken()) return;
+    if (!validateForm()) {
+      toast.warning('Validation Error', 'Please fix the highlighted fields');
       return;
     }
 
     setSubmitting(true);
-    setTimeout(() => {
-      const nameTrimmed = formData.countryName.trim();
-      const codeTrimmed = formData.countryCode.trim().toUpperCase();
+    try {
+      const payload = {
+        id: selectedCountry ? selectedCountry.id : 0,
+        countryName: formData.countryName.trim(),
+        countryCode: formData.countryCode.trim().toUpperCase(),
+        status: selectedCountry ? (selectedCountry.status || 'y') : 'y'
+      };
 
-      if (editMode) {
-        // Update
-        const updated = countries.map((c) =>
-          c.id === selectedCountry.id
-            ? { ...c, countryName: nameTrimmed, countryCode: codeTrimmed }
-            : c
+      let res;
+      if (selectedCountry) {
+        res = await axios.put(
+          `${BASE_URL}/api/recuirment/updateCountryById/${selectedCountry.id}`,
+          payload,
+          axiosConfig
         );
-        setCountries(updated);
-        toast.success("Success", "Country updated");
       } else {
-        // Create
-        const newId = Math.max(...countries.map(c => c.id)) + 1;
-        const newCountry = {
-          id: newId,
-          countryName: nameTrimmed,
-          countryCode: codeTrimmed,
-          status: "y",
-        };
-        setCountries([...countries, newCountry]);
-        toast.success("Success", "Country created");
+        res = await axios.post(
+          `${BASE_URL}/api/recuirment/saveCountry`,
+          payload,
+          axiosConfig
+        );
       }
 
-      resetForm();
-      setView("list");
+      if (res.status === 200 || res.status === 201) {
+        toast.success(
+          'Success',
+          selectedCountry ? 'Country updated successfully' : 'Country created successfully'
+        );
+        resetForm();
+        setView('list');
+        setPage(0);
+        await fetchCountries();
+      } else {
+        throw new Error(res.data?.message || 'Operation failed');
+      }
+    } catch (err) {
+      console.error('🔴 [submit] error:', err);
+      toast.error(
+        'Error',
+        err.response?.data?.message || err.message || 'Something went wrong'
+      );
+    } finally {
       setSubmitting(false);
-    }, 500);
+    }
   };
 
   const handleEdit = (country) => {
@@ -186,34 +262,59 @@ const Country = () => {
       toast.warning("Inactive", "Cannot edit an inactive country");
       return;
     }
-    setFormData({ countryName: country.countryName, countryCode: country.countryCode });
+    setFormData({
+      countryName: country.countryName || "",
+      countryCode: country.countryCode || ""
+    });
     setSelectedCountry(country);
     setEditMode(true);
     setView("form");
   };
 
-  const handleDelete = (id, name) => {
-    if (window.confirm(`Are you sure you want to delete "${name}"?`)) {
-      setCountries(countries.filter(c => c.id !== id));
-      toast.success("Deleted", "Country removed");
-    }
-  };
-
+  // ============================================
+  // STATUS TOGGLE
+  // ============================================
   const handleStatusToggle = (id, currentStatus, name) => {
     const newStatus = currentStatus === "y" ? "n" : "y";
     setStatusAction({ id, newStatus, name });
     setShowStatusModal(true);
   };
 
-  const confirmStatusChange = () => {
-    const { id, newStatus } = statusAction;
-    const updated = countries.map((c) =>
-      c.id === id ? { ...c, status: newStatus } : c
-    );
-    setCountries(updated);
-    toast.success("Status Updated", "Country status changed");
-    setShowStatusModal(false);
-    setStatusAction({ id: null, newStatus: null, name: "" });
+  const confirmStatusChange = async () => {
+    const { id, newStatus, name } = statusAction;
+    if (!ensureToken()) return;
+
+    setStatusUpdating(true);
+    try {
+      const res = await axios.put(
+        `${BASE_URL}/api/recuirment/updateCountryStatus/${id}`,
+        { status: newStatus },
+        axiosConfig
+      );
+
+      if (res.status === 200 || res.status === 201 || res.status === 204) {
+        setCountries((prev) =>
+          prev.map((c) => (c.id === id ? { ...c, status: newStatus } : c))
+        );
+        toast.success(
+          "Status Updated",
+          `${name} is now ${newStatus === "y" ? "Active" : "Inactive"}`
+        );
+        setShowStatusModal(false);
+        setStatusAction({ id: null, newStatus: null, name: "" });
+        await fetchCountries();
+      } else {
+        throw new Error(res.data?.message || "Failed to update status");
+      }
+    } catch (err) {
+      console.error("🔴 [updateCountryStatus] error:", err);
+      toast.error(
+        "Error",
+        err.response?.data?.message || err.message || "Failed to update status"
+      );
+    } finally {
+      setStatusUpdating(false);
+    }
   };
 
   const getPaginationRange = () => {
@@ -233,17 +334,12 @@ const Country = () => {
     return range;
   };
 
-  const isFieldOk = (f) => touched[f] && !errors[f] && formData[f]?.trim();
+  const isFieldOk = (f) => touched[f] && !errors[f] && String(formData[f] ?? '').trim();
   const isFieldErr = (f) => touched[f] && !!errors[f];
-
-  if (loading && view === "list" && countries.length === 0) {
-    return <div className="loading-spinner">Loading...</div>;
-  }
 
   return (
     <>
       <div className="emp-root">
-        {/* Header */}
         <div className="emp-header" style={view === "form" ? { justifyContent: "space-between" } : {}}>
           {view === "form" ? (
             <>
@@ -255,10 +351,7 @@ const Country = () => {
               </div>
               <button
                 className="emp-back-btn"
-                onClick={() => {
-                  resetForm();
-                  setView("list");
-                }}
+                onClick={() => { resetForm(); setView("list"); }}
               >
                 <FaArrowLeft size={12} /> Back
               </button>
@@ -273,10 +366,7 @@ const Country = () => {
               </div>
               <button
                 className="emp-add-btn"
-                onClick={() => {
-                  resetForm();
-                  setView("form");
-                }}
+                onClick={() => { resetForm(); setView("form"); }}
               >
                 <FaUserPlus size={13} /> Add Country
               </button>
@@ -284,7 +374,6 @@ const Country = () => {
           )}
         </div>
 
-        {/* LIST VIEW */}
         {view === "list" ? (
           <>
             <div className="emp-search-bar">
@@ -305,136 +394,111 @@ const Country = () => {
               </div>
             </div>
 
-           <div className="emp-table-card">
-  <div className="emp-table-wrap">
-    <table className="emp-table">
-      <thead>
-        <tr>
-          <th style={{ width: 44 }}>#</th>     
-          <th >Country Code</th>
-          <th>Country Name</th>
-          <th style={{ width: 80 }}>Status</th>
-          <th style={{ width: 100, textAlign: "center" }}>Action</th>
-        </tr>
-      </thead>
-      <tbody>
-        {currentCountries.length > 0 ? (
-          currentCountries.map((country, idx) => (
-            <tr key={country.id} className="emp-row">
-              <td className="emp-sno">{startIndex + idx + 1}</td>
-               <td>
-                <div>
-                  {country.countryCode || "—"}
-                </div>
-              </td>
-              <td>
-                <div className="emp-name">{country.countryName || "—"}</div>
-              </td>
-             
-              <td>
-                <div
-                  onClick={() => handleStatusToggle(country.id, country.status, country.countryName)}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    cursor: "pointer",
-                  }}
-                >
-                  <div
-                    style={{
-                      width: "28px",
-                      height: "16px",
-                      borderRadius: "50px",
-                      backgroundColor: country.status === "y" ? "var(--accent-indigo)" : "var(--border-medium)",
-                      position: "relative",
-                      transition: "0.2s",
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: "12px",
-                        height: "12px",
-                        borderRadius: "50%",
-                        backgroundColor: "white",
-                        position: "absolute",
-                        top: "2px",
-                        left: country.status === "y" ? "14px" : "2px",
-                        transition: "0.2s",
-                        boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
-                      }}
-                    />
-                  </div>
-                  <span
-                    style={{
-                      fontSize: "11px",
-                      fontWeight: "500",
-                      color: country.status === "y" ? "var(--accent-indigo)" : "var(--text-muted)",
-                    }}
-                  >
-                    {country.status === "y" ? "Active" : "Inactive"}
-                  </span>
-                </div>
-              </td>
-              <td>
-                <div className="emp-actions" style={{ display: "flex", gap: "4px", justifyContent: "center" }}>
-                  <button
-                    className="emp-act emp-act--edit"
-                    onClick={() => handleEdit(country)}
-                    title={country.status !== "y" ? "Cannot edit inactive country" : "Edit"}
-                    style={{ opacity: country.status !== "y" ? 0.5 : 1 }}
-                    disabled={country.status !== "y"}
-                  >
-                    <FaEdit size={12} />
-                  </button>
-                 
-                </div>
-              </td>
-            </tr>
-          ))
-        ) : (
-          <tr>
-            <td colSpan="5" className="emp-empty">
-              
-            </td>
-          </tr>
-        )}
-      </tbody>
-    </table>
-  </div>
+            <div className="emp-table-card">
+              <div className="emp-table-wrap">
+                <table className="emp-table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 44 }}>#</th>
+                      <th>Country Code</th>
+                      <th>Country Name</th>
+                      <th style={{ width: 80 }}>Status</th>
+                      <th style={{ width: 100, textAlign: "center" }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {loading ? (
+                      <tr>
+                        <td colSpan="5" className="emp-empty">
+                          <span className="emp-spinner" style={{ marginRight: 8, display: "inline-block", verticalAlign: "middle" }} />
+                          Loading countries…
+                        </td>
+                      </tr>
+                    ) : currentCountries.length > 0 ? (
+                      currentCountries.map((country, idx) => (
+                        <tr key={country.id} className="emp-row">
+                          <td className="emp-sno">{startIndex + idx + 1}</td>
+                          <td><div>{country.countryCode || "—"}</div></td>
+                          <td><div className="emp-name">{country.countryName || "—"}</div></td>
+                          <td>
+                            <div
+                              onClick={() => handleStatusToggle(country.id, country.status, country.countryName)}
+                              style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}
+                            >
+                              <div style={{
+                                width: "28px", height: "16px", borderRadius: "50px",
+                                backgroundColor: country.status === "y" ? "var(--accent-indigo)" : "var(--border-medium)",
+                                position: "relative", transition: "0.2s",
+                              }}>
+                                <div style={{
+                                  width: "12px", height: "12px", borderRadius: "50%",
+                                  backgroundColor: "white", position: "absolute", top: "2px",
+                                  left: country.status === "y" ? "14px" : "2px",
+                                  transition: "0.2s", boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
+                                }} />
+                              </div>
+                              <span style={{
+                                fontSize: "11px", fontWeight: "500",
+                                color: country.status === "y" ? "var(--accent-indigo)" : "var(--text-muted)",
+                              }}>
+                                {country.status === "y" ? "Active" : "Inactive"}
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            <div className="emp-actions" style={{ display: "flex", gap: "4px", justifyContent: "center" }}>
+                              <button
+                                className="emp-act emp-act--edit"
+                                onClick={() => handleEdit(country)}
+                                title={country.status !== "y" ? "Cannot edit inactive country" : "Edit"}
+                                style={{ opacity: country.status !== "y" ? 0.5 : 1 }}
+                                disabled={country.status !== "y"}
+                              >
+                                <FaEdit size={12} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan="5" className="emp-empty">No countries found</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
 
-  {totalItems > 0 && (
-    <div className="emp-pagination" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-        <span className="emp-page-info">
-          Showing {startIndex + 1}–{Math.min(startIndex + rowsPerPage, totalItems)} of {totalItems} countries
-        </span>
-      </div>
-      <div className="emp-page-controls">
-        <button className="emp-page-btn" disabled={page === 0} onClick={() => setPage(page - 1)}>← Prev</button>
-        {getPaginationRange().map((pg, i) =>
-          pg === "..." ? (
-            <span key={`dots-${i}`} className="emp-page-dots">…</span>
-          ) : (
-            <button key={pg} className={`emp-page-num ${pg === page ? "active" : ""}`} onClick={() => setPage(pg)}>
-              {pg + 1}
-            </button>
-          )
-        )}
-        <button className="emp-page-btn" disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>Next →</button>
-      </div>
-    </div>
-  )}
-</div>
+              {totalItems > 0 && (
+                <div className="emp-pagination" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                    <span className="emp-page-info">
+                      Showing {startIndex + 1}–{Math.min(startIndex + rowsPerPage, totalItems)} of {totalItems} countries
+                    </span>
+                  </div>
+                  <div className="emp-page-controls">
+                    <button className="emp-page-btn" disabled={page === 0} onClick={() => setPage(page - 1)}>← Prev</button>
+                    {getPaginationRange().map((pg, i) =>
+                      pg === "..." ? (
+                        <span key={`dots-${i}`} className="emp-page-dots">…</span>
+                      ) : (
+                        <button key={pg} className={`emp-page-num ${pg === page ? "active" : ""}`} onClick={() => setPage(pg)}>
+                          {pg + 1}
+                        </button>
+                      )
+                    )}
+                    <button className="emp-page-btn" disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>Next →</button>
+                  </div>
+                </div>
+              )}
+            </div>
           </>
         ) : (
-          /* ─── FORM VIEW ─── */
           <div className="emp-form-wrap">
             <form onSubmit={handleSubmit} noValidate className="emp-form-compact">
               <div className="emp-form-section-compact">
                 <div className="emp-section-label">Country Information</div>
                 <div className="emp-form-grid-2col" style={{ gridTemplateColumns: "1fr 1fr" }}>
-                  {/* Country Name */}
                   <div className={`emp-field-compact ${isFieldErr('countryName') ? 'has-error' : ''} ${isFieldOk('countryName') ? 'has-ok' : ''}`}>
                     <div className="emp-label-row">
                       <label>Country Name <span className="req">*</span></label>
@@ -450,7 +514,6 @@ const Country = () => {
                     <FieldError msg={errors.countryName} />
                   </div>
 
-                  {/* Country Code */}
                   <div className={`emp-field-compact ${isFieldErr('countryCode') ? 'has-error' : ''} ${isFieldOk('countryCode') ? 'has-ok' : ''}`}>
                     <div className="emp-label-row">
                       <label>Country Code <span className="req">*</span></label>
@@ -469,7 +532,6 @@ const Country = () => {
                 </div>
               </div>
 
-              {/* Form Actions */}
               <div className="emp-form-actions">
                 <button type="button" className="emp-cancel-btn" onClick={() => { resetForm(); setView('list'); }}>
                   Cancel
@@ -485,9 +547,11 @@ const Country = () => {
           </div>
         )}
 
-        {/* Status Confirmation Modal */}
         {showStatusModal && (
-          <div className="emp-modal-overlay" onClick={() => setShowStatusModal(false)}>
+          <div
+            className="emp-modal-overlay"
+            onClick={() => !statusUpdating && setShowStatusModal(false)}
+          >
             <div className="emp-modal" onClick={(e) => e.stopPropagation()}>
               <div className="emp-modal-icon">{statusAction.newStatus === "y" ? "✅" : "⛔"}</div>
               <h3 className="emp-modal-title">Confirm Status Change</h3>
@@ -501,8 +565,21 @@ const Country = () => {
                   : "Active countries will be available for selection."}
               </p>
               <div className="emp-modal-actions">
-                <button className="emp-modal-cancel" onClick={() => setShowStatusModal(false)}>Cancel</button>
-                <button className="emp-modal-confirm" onClick={confirmStatusChange}>Confirm</button>
+                <button
+                  className="emp-modal-cancel"
+                  onClick={() => setShowStatusModal(false)}
+                  disabled={statusUpdating}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="emp-modal-confirm"
+                  onClick={confirmStatusChange}
+                  disabled={statusUpdating}
+                  style={{ opacity: statusUpdating ? 0.6 : 1, cursor: statusUpdating ? "not-allowed" : "pointer" }}
+                >
+                  {statusUpdating ? "Updating…" : "Confirm"}
+                </button>
               </div>
             </div>
           </div>

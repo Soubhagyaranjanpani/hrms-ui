@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import {
   FaSearch, FaEdit, FaArrowLeft, FaSave, FaExclamationCircle,
-  FaUserPlus, FaTimes, FaTrash
+  FaUserPlus, FaTimes
 } from "react-icons/fa";
 import axios from "axios";
 import { toast } from "../components/Toast";
@@ -44,44 +44,23 @@ const FieldError = ({ msg }) =>
     </span>
   ) : null;
 
-const CharCount = ({ value, max }) => {
-  const len = (value || "").length;
-  const warn = len > max * 0.85;
-  return (
-    <span className="char-count" style={{ color: warn ? "#f97316" : "#8b92b8" }}>
-      {len}/{max}
-    </span>
-  );
-};
-
-// ─── DUMMY COUNTRIES DATA ───
-const COUNTRIES = [
-  { id: 1, name: "India", code: "IN" },
-  { id: 2, name: "United States", code: "US" },
-  { id: 3, name: "United Kingdom", code: "GB" },
-  { id: 4, name: "Australia", code: "AU" },
-  { id: 5, name: "Canada", code: "CA" },
-  { id: 6, name: "Germany", code: "DE" },
-  { id: 7, name: "France", code: "FR" },
-  { id: 8, name: "Japan", code: "JP" },
-];
-
-
-
 const State = () => {
   const [view, setView] = useState("list");
   const [editMode, setEditMode] = useState(false);
   const [selectedState, setSelectedState] = useState(null);
 
   const [states, setStates] = useState([]);
+  const [countries, setCountries] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [countriesLoading, setCountriesLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [statusUpdating, setStatusUpdating] = useState(false);
 
   const [page, setPage] = useState(0);
-  const [rowsPerPage, setRowsPerPage] = useState(5);
+  const [rowsPerPage] = useState(5);
   const [searchName, setSearchName] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [countries, setCountries] = useState([]);
+  const [selectedCountryFilter, setSelectedCountryFilter] = useState("");
 
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [statusAction, setStatusAction] = useState({ id: null, newStatus: null, name: "" });
@@ -94,106 +73,328 @@ const State = () => {
   const [errors, setErrors] = useState({});
   const [touched, setTouched] = useState({});
 
-
+  // ============================================
+  // AUTH HELPERS
+  // ============================================
   const getAuthToken = () => localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
   const axiosConfig = {
     headers: {
       Authorization: `Bearer ${getAuthToken()}`,
       "Content-Type": "application/json",
     }
-  }
+  };
 
   const ensureToken = () => {
-    const token = getAuthToken();
-    if (!token) {
+    if (!getAuthToken()) {
       toast.error("Authentication Required", "Please login to continue");
       return false;
     }
     return true;
-  }
+  };
 
+  // ─── SEARCH DEBOUNCE ───
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(searchName);
+      setPage(0);
+    }, 500);
+    return () => clearTimeout(t);
+  }, [searchName]);
 
-const fetchStates = useCallback(async () => {
-  if (!ensureToken()) return;
+  // ─── RESET PAGE ON COUNTRY FILTER CHANGE ───
+  useEffect(() => { setPage(0); }, [selectedCountryFilter]);
 
-  setLoading(true);
+  // ============================================
+  // NORMALIZE STATE ROW
+  // ============================================
+  const normalizeState = (item) => {
+    const isActive =
+      String(item.status ?? '').toLowerCase() === 'y' ||
+      item.status === true;
 
-  try {
-    const res = await axios.get(
-      `${BASE_URL}/api/recuirment/getAllState`,
-      axiosConfig
-    );
+    return {
+      id: item.id,
+      stateName: item.stateName || item.statename || '',
+      stateCode: item.stateCode || item.statecode || '',
+      countryId: item.countryId ?? null,
+      countryName: item.countryName || item.countryname || '—',
+      status: isActive ? 'y' : 'n',
+      createdBy: item.lastChangeBy || '—',
+      modifiedDate: item.lastChangeAt || null,
+    };
+  };
 
-    console.log("States API:", res.data);
-
-    if (res.data) {
-      setStates(res.data || []);
-    } else {
+  // ============================================
+  // FETCH ALL STATES
+  // ============================================
+  const fetchStates = useCallback(async () => {
+    if (!ensureToken()) return;
+    setLoading(true);
+    try {
+      const res = await axios.get(
+        `${BASE_URL}/api/recuirment/getAllState`,
+        axiosConfig
+      );
+      const list = Array.isArray(res.data) ? res.data : (res.data?.response || []);
+      setStates(list.map(normalizeState));
+    } catch (err) {
+      console.error('🔴 [fetchStates] error:', err);
+      toast.error('Error', err.response?.data?.message || 'Failed to load states');
       setStates([]);
+    } finally {
+      setLoading(false);
     }
-  } catch (error) {
-    console.error("Error fetching states:", error);
-    setStates([]);
-  } finally {
-    setLoading(false);
-  }
   }, []);
 
-
-
-const fetchCountries = useCallback(async () => {
-  if (!ensureToken()) return;
-
-  try {
-    const response = await axios.get(
-      `${BASE_URL}/api/recuirment/fetchallCountry`,
-      axiosConfig
-    );
-
-    console.log("Countries API:", response.data);
-
-    if (response.data) {
-      setCountries(response.data || []);
-    } else {
+  // ============================================
+  // FETCH COUNTRIES
+  // ============================================
+  const fetchCountries = useCallback(async () => {
+    if (!ensureToken()) return;
+    setCountriesLoading(true);
+    try {
+      const res = await axios.get(
+        `${BASE_URL}/api/recuirment/fetchallCountry`,
+        axiosConfig
+      );
+      const list = Array.isArray(res.data) ? res.data : (res.data?.response || []);
+      const mapped = list.map((c) => ({
+        id: c.id,
+        countryName: c.countryName || c.countryname || c.name || '',
+        countryCode: c.countryCode || c.countrycode || c.code || '',
+      }));
+      setCountries(mapped);
+    } catch (err) {
+      console.error('🔴 [fetchCountries] error:', err);
+      toast.error('Error', err.response?.data?.message || 'Failed to load countries');
       setCountries([]);
+    } finally {
+      setCountriesLoading(false);
     }
-  } catch (error) {
-    console.error("Error fetching countries:", error);
-  }
   }, []);
 
+  useEffect(() => {
+    fetchStates();
+    fetchCountries();
+  }, [fetchStates, fetchCountries]);
 
-useEffect(() => {
-  fetchStates();
-  fetchCountries();
-}, [fetchStates, fetchCountries]);
+  // ============================================
+  // FILTER BY COUNTRY (server-side)
+  // ============================================
+  const handleCountryFilterChange = async (countryId) => {
+    setSelectedCountryFilter(countryId);
+    setPage(0);
 
+    if (!countryId) {
+      await fetchStates();
+      return;
+    }
+    if (!ensureToken()) return;
 
+    setLoading(true);
+    try {
+      const res = await axios.get(
+        `${BASE_URL}/api/recuirment/getStateByCountryId/${countryId}`,
+        axiosConfig
+      );
+      const list = Array.isArray(res.data) ? res.data : (res.data?.response || []);
+      setStates(list.map(normalizeState));
+    } catch (err) {
+      console.error('🔴 [getStateByCountryId] error:', err);
+      toast.warning('Error', 'Unable to load states for selected country');
+    } finally {
+      setLoading(false);
+    }
+  };
 
-console.log("my from data", formData);
+  // ============================================
+  // FORM HANDLERS
+  // ============================================
+  const handleChange = (field, value) => {
+    setFormData((prev) => ({ ...prev, [field]: value }));
+    if (touched[field]) {
+      if (field === "countryId") {
+        setErrors((prev) => ({ ...prev, countryId: value ? "" : "Please select a country" }));
+      } else {
+        setErrors((prev) => ({ ...prev, [field]: validate(field, value) }));
+      }
+    }
+  };
 
+  const handleBlur = (field) => {
+    setTouched((prev) => ({ ...prev, [field]: true }));
+    if (field === "countryId") {
+      setErrors((prev) => ({ ...prev, countryId: formData.countryId ? "" : "Please select a country" }));
+    } else {
+      setErrors((prev) => ({ ...prev, [field]: validate(field, formData[field]) }));
+    }
+  };
 
+  const resetForm = () => {
+    setFormData({ stateName: "", stateCode: "", countryId: "" });
+    setErrors({});
+    setTouched({});
+    setEditMode(false);
+    setSelectedState(null);
+  };
 
+  // ============================================
+  // VALIDATE ENTIRE FORM
+  // ============================================
+  const validateForm = () => {
+    const newErrors = {
+      stateName: validate('stateName', formData.stateName),
+      stateCode: validate('stateCode', formData.stateCode),
+      countryId: formData.countryId ? "" : "Please select a country",
+    };
+    setErrors(newErrors);
+    setTouched({ stateName: true, stateCode: true, countryId: true });
+    return !newErrors.stateName && !newErrors.stateCode && !newErrors.countryId;
+  };
 
+  // ============================================
+  // SUBMIT (Create / Update)
+  // ============================================
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!ensureToken()) return;
+    if (!validateForm()) {
+      toast.warning('Validation Error', 'Please fix the highlighted fields');
+      return;
+    }
 
+    setSubmitting(true);
+    try {
+      const payload = {
+        id: editMode ? selectedState.id : 0,
+        statecode: formData.stateCode.trim().toUpperCase(),
+        statename: formData.stateName.trim(),
+        countryId: Number(formData.countryId),
+        status: editMode ? (selectedState.status || 'y') : 'y',
+      };
 
-  // Dropdown for countries is not implemented in this snippet, but you can fetch it similarly to states and store it in a state variable.
+      let res;
+      if (editMode) {
+        res = await axios.put(
+          `${BASE_URL}/api/recuirment/updateById/${selectedState.id}`,
+          payload,
+          axiosConfig
+        );
+      } else {
+        res = await axios.post(
+          `${BASE_URL}/api/recuirment/saveState`,
+          payload,
+          axiosConfig
+        );
+      }
 
+      if (res.status === 200 || res.status === 201) {
+        toast.success(
+          'Success',
+          editMode ? 'State updated successfully' : 'State created successfully'
+        );
+        resetForm();
+        setView('list');
+        setPage(0);
 
+        if (selectedCountryFilter) {
+          await handleCountryFilterChange(selectedCountryFilter);
+        } else {
+          await fetchStates();
+        }
+      } else {
+        throw new Error(res.data?.message || 'Operation failed');
+      }
+    } catch (err) {
+      console.error('🔴 [submit] error:', err);
+      toast.error(
+        'Error',
+        err.response?.data?.message || err.message || 'Something went wrong'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
+  const handleEdit = (state) => {
+    if (state.status !== "y") {
+      toast.warning("Inactive", "Cannot edit an inactive state");
+      return;
+    }
+    setFormData({
+      stateName: state.stateName || "",
+      stateCode: state.stateCode || "",
+      countryId: state.countryId ? String(state.countryId) : "",
+    });
+    setSelectedState(state);
+    setEditMode(true);
+    setView("form");
+  };
 
+  // ============================================
+  // STATUS TOGGLE
+  // ============================================
+  const handleStatusToggle = (id, currentStatus, name) => {
+    const newStatus = currentStatus === "y" ? "n" : "y";
+    setStatusAction({ id, newStatus, name });
+    setShowStatusModal(true);
+  };
 
+  const confirmStatusChange = async () => {
+    const { id, newStatus, name } = statusAction;
+    if (!ensureToken()) return;
 
+    setStatusUpdating(true);
+    try {
+      const res = await axios.put(
+        `${BASE_URL}/api/recuirment/updateStateStatus/${id}`,
+        { status: newStatus },
+        axiosConfig
+      );
 
+      if (res.status === 200 || res.status === 201 || res.status === 204) {
+        setStates((prev) =>
+          prev.map((s) => (s.id === id ? { ...s, status: newStatus } : s))
+        );
+        toast.success(
+          "Status Updated",
+          `${name} is now ${newStatus === "y" ? "Active" : "Inactive"}`
+        );
+        setShowStatusModal(false);
+        setStatusAction({ id: null, newStatus: null, name: "" });
 
+        if (selectedCountryFilter) {
+          await handleCountryFilterChange(selectedCountryFilter);
+        } else {
+          await fetchStates();
+        }
+      } else {
+        throw new Error(res.data?.message || "Failed to update status");
+      }
+    } catch (err) {
+      console.error("🔴 [updateStateStatus] error:", err);
+      toast.error(
+        "Error",
+        err.response?.data?.message || err.message || "Failed to update status"
+      );
+    } finally {
+      setStatusUpdating(false);
+    }
+  };
 
-  // ─── FILTER + SORT ───
+  // ============================================
+  // FILTER (search only) + SORT
+  // ============================================
   const filteredStates = states
-    .filter((s) =>
-      s.stateName?.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-      s.stateCode?.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-      s.countryName?.toLowerCase().includes(debouncedSearch.toLowerCase())
-    )
+    .filter((s) => {
+      const q = debouncedSearch.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        String(s.stateName || "").toLowerCase().includes(q) ||
+        String(s.stateCode || "").toLowerCase().includes(q) ||
+        String(s.countryName || "").toLowerCase().includes(q)
+      );
+    })
     .sort((a, b) => {
       if (a.status === "y" && b.status === "n") return -1;
       if (a.status === "n" && b.status === "y") return 1;
@@ -205,200 +406,11 @@ console.log("my from data", formData);
   const startIndex = page * rowsPerPage;
   const currentStates = filteredStates.slice(startIndex, startIndex + rowsPerPage);
 
-
-  console.log("Filtered States:", filteredStates);
-  console.log("Current Page States:", currentStates);
-  console.log ("og states", states);
-
-  // ─── FORM HANDLERS ───
-  const handleChange = (field, value) => {
-    const updated = { ...formData, [field]: value };
-    setFormData(updated);
-    if (touched[field]) {
-      setErrors((prev) => ({ ...prev, [field]: validate(field, value) }));
+  useEffect(() => {
+    if (totalPages > 0 && page >= totalPages) {
+      setPage(totalPages - 1);
     }
-  };
-
-  const handleBlur = (field) => {
-    setTouched((prev) => ({ ...prev, [field]: true }));
-    setErrors((prev) => ({ ...prev, [field]: validate(field, formData[field]) }));
-  };
-
-  const resetForm = () => {
-    setFormData({ stateName: "", stateCode: "", countryId: "" });
-    setErrors({});
-    setTouched({});
-    setEditMode(false);
-    setSelectedState(null);
-  };
-
-
-
-
-// ─── CRUD OPERATIONS ───
-const handleSubmit = async (e) => {
-  e.preventDefault();
-
-  if (!ensureToken()) return;
-
-  // Validate State Name
-  const errName = validate("stateName", formData.stateName);
-
-  // Validate State Code
-  const errCode = validate("stateCode", formData.stateCode);
-
-  setTouched({
-    stateName: true,
-    stateCode: true,
-    countryId: true,
-  });
-
-  setErrors({
-    stateName: errName,
-    stateCode: errCode,
-  });
-
-  // Country validation
-  if (!formData.countryId) {
-    toast.warning(
-      "Validation Error",
-      "Please select a country"
-    );
-    return;
-  }
-
-  // State Name / Code validation
-  if (errName || errCode) {
-    toast.warning(
-      "Validation Error",
-      "Please fix the highlighted fields"
-    );
-    return;
-  }
-
-  setSubmitting(true);
-
-  try {
-    const payload = {
-      id: editMode ? selectedState.id : 0,
-      statecode: formData.stateCode.trim().toUpperCase(),
-      statename: formData.stateName.trim(),
-      countryId: formData.countryId,
-      status: "y",
-    };
-
-
-    console.log("Submitting payload:", payload);
-
-    let res;
-
-    if (editMode) {
-      // UPDATE
-      res = await axios.put(
-        `${BASE_URL}/api/recuirment/updateById/${selectedState.id}`,
-        payload,
-        axiosConfig
-        
-      );
-    } else {
-      // CREATE
-      res = await axios.post(
-        `${BASE_URL}/api/recuirment/saveState`,
-        payload,
-        axiosConfig
-      );
-    }
-
-    console.log("Save/Update State Response:", res.data);
-
-    if (res.status === 200 || res.status === 201) {
-      toast.success(
-        "Success",
-        editMode
-          ? "State updated successfully"
-          : "State created successfully"
-      );
-
-      resetForm();
-      setView("list");
-      setPage(0);
-
-      await fetchStates();
-    } else {
-      throw new Error(
-        res.data?.message || "Failed to save state"
-      );
-    }
-
-  } catch (error) {
-    console.error("Error saving state:", error);
-
-    toast.error(
-      "Error",
-      error.response?.data?.message ||
-        error.message ||
-        "An error occurred while saving the state"
-    );
-
-  } finally {
-    setSubmitting(false);
-  }
-};
-    
-  
-  const handleEdit = (state) => {
-    if (state.status !== "y") {
-      toast.warning("Inactive", "Cannot edit an inactive state");
-      return;
-    }
-    setFormData({
-      stateName: state.stateName,
-      stateCode: state.stateCode,
-      countryId: state.countryId.toString()
-    });
-    setSelectedState(state);
-    setEditMode(true);
-    setView("form");
-  };
-
-  const handleDelete = (id, name) => {
-    if (window.confirm(`Are you sure you want to delete "${name}"?`)) {
-      setStates(states.filter(s => s.id !== id));
-      toast.success("Deleted", "State removed");
-    }
-  };
-
-  const handleStatusToggle = (id, currentStatus, name) => {
-    const newStatus = currentStatus === "y" ? "n" : "y";
-    setStatusAction({ id, newStatus, name });
-    setShowStatusModal(true);
-  };
-
-  const confirmStatusChange = () => {
-    if(!ensureToken()) return;
-    const { id, newStatus } = statusAction;
-
-    try{
-      const res = axios.put(`${BASE_URL}/api/recuirment/updateStateStatus/${id}`, null, axiosConfig);
-      if(res.status === 200){
-        toast.success("Status Updated", "State status changed");
-        fetchStates();
-      }else{
-        throw new Error("Failed to update status");
-      }
-    }catch(error){
-      console.error("Error updating status:", error);
-     toast.success("Status Updated", "State status changed");
-    }finally{
-      setLoading(false);
-      setShowStatusModal(false);
-      setStatusAction({ id: null, newStatus: null, name: "" });
-    }
-   
-   
-    setShowStatusModal(false);
-    setStatusAction({ id: null, newStatus: null, name: "" });
-  };
+  }, [page, totalPages]);
 
   const getPaginationRange = () => {
     const delta = 2;
@@ -417,12 +429,8 @@ const handleSubmit = async (e) => {
     return range;
   };
 
-  const isFieldOk = (f) => touched[f] && !errors[f] && formData[f]?.trim();
+  const isFieldOk = (f) => touched[f] && !errors[f] && String(formData[f] ?? '').trim();
   const isFieldErr = (f) => touched[f] && !!errors[f];
-
-if (loading && view === "list" && states.length === 0) {
-  return <div className="loading-spinner">Loading...</div>;
-}
 
   return (
     <>
@@ -439,10 +447,7 @@ if (loading && view === "list" && states.length === 0) {
               </div>
               <button
                 className="emp-back-btn"
-                onClick={() => {
-                  resetForm();
-                  setView("list");
-                }}
+                onClick={() => { resetForm(); setView("list"); }}
               >
                 <FaArrowLeft size={12} /> Back
               </button>
@@ -457,10 +462,7 @@ if (loading && view === "list" && states.length === 0) {
               </div>
               <button
                 className="emp-add-btn"
-                onClick={() => {
-                  resetForm();
-                  setView("form");
-                }}
+                onClick={() => { resetForm(); setView("form"); }}
               >
                 <FaUserPlus size={13} /> Add State
               </button>
@@ -487,6 +489,26 @@ if (loading && view === "list" && states.length === 0) {
                   </button>
                 )}
               </div>
+
+              <div style={{ marginLeft: "10px", minWidth: "220px" }}>
+                <select
+                  value={selectedCountryFilter}
+                  onChange={(e) => handleCountryFilterChange(e.target.value)}
+                  disabled={countriesLoading || loading}
+                  style={{
+                    width: "100%", padding: "8px 10px",
+                    border: "1px solid #d1d5db", borderRadius: "6px",
+                    fontSize: "13px", backgroundColor: "#fff",
+                  }}
+                >
+                  <option value="">{countriesLoading ? "Loading countries…" : "All Countries"}</option>
+                  {countries.map((country) => (
+                    <option key={country.id} value={country.id}>
+                      {country.countryName}{country.countryCode ? ` (${country.countryCode})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div className="emp-table-card">
@@ -495,68 +517,55 @@ if (loading && view === "list" && states.length === 0) {
                   <thead>
                     <tr>
                       <th style={{ width: 44 }}>#</th>
-                      <th >State Code</th>
+                      <th>State Code</th>
                       <th>State Name</th>
                       <th>Country</th>
                       <th style={{ width: 80 }}>Status</th>
-                      <th style={{ width: 70, textAlign: "center" }}>Action</th>
+                      <th style={{ width: 100, textAlign: "center" }}>Action</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {currentStates.length > 0 ? (
+                    {loading ? (
+                      <tr>
+                        <td colSpan="6" className="emp-empty">
+                          <span className="emp-spinner" style={{ marginRight: 8, display: "inline-block", verticalAlign: "middle" }} />
+                          Loading states…
+                        </td>
+                      </tr>
+                    ) : currentStates.length > 0 ? (
                       currentStates.map((state, idx) => (
                         <tr key={state.id} className="emp-row">
                           <td className="emp-sno">{startIndex + idx + 1}</td>
-                          <td>{state.stateCode}</td>
-                          <td>{state.stateName}</td>
+                          <td><div>{state.stateCode || "—"}</div></td>
+                          <td><div className="emp-name">{state.stateName || "—"}</div></td>
                           <td>{state.countryName || "—"}</td>
                           <td>
                             <div
                               onClick={() => handleStatusToggle(state.id, state.status, state.stateName)}
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: "6px",
-                                cursor: "pointer",
-                              }}
+                              style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}
                             >
-                              <div
-                                style={{
-                                  width: "28px",
-                                  height: "16px",
-                                  borderRadius: "50px",
-                                  backgroundColor: state.status === "y" ? "var(--accent-indigo)" : "var(--border-medium)",
-                                  position: "relative",
-                                  transition: "0.2s",
-                                }}
-                              >
-                                <div
-                                  style={{
-                                    width: "12px",
-                                    height: "12px",
-                                    borderRadius: "50%",
-                                    backgroundColor: "white",
-                                    position: "absolute",
-                                    top: "2px",
-                                    left: state.status === "y" ? "14px" : "2px",
-                                    transition: "0.2s",
-                                    boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
-                                  }}
-                                />
+                              <div style={{
+                                width: "28px", height: "16px", borderRadius: "50px",
+                                backgroundColor: state.status === "y" ? "var(--accent-indigo)" : "var(--border-medium)",
+                                position: "relative", transition: "0.2s",
+                              }}>
+                                <div style={{
+                                  width: "12px", height: "12px", borderRadius: "50%",
+                                  backgroundColor: "white", position: "absolute", top: "2px",
+                                  left: state.status === "y" ? "14px" : "2px",
+                                  transition: "0.2s", boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
+                                }} />
                               </div>
-                              <span
-                                style={{
-                                  fontSize: "11px",
-                                  fontWeight: "500",
-                                  color: state.status === "y" ? "var(--accent-indigo)" : "var(--text-muted)",
-                                }}
-                              >
+                              <span style={{
+                                fontSize: "11px", fontWeight: "500",
+                                color: state.status === "y" ? "var(--accent-indigo)" : "var(--text-muted)",
+                              }}>
                                 {state.status === "y" ? "Active" : "Inactive"}
                               </span>
                             </div>
                           </td>
                           <td>
-                            <div className="emp-actions">
+                            <div className="emp-actions" style={{ display: "flex", gap: "4px", justifyContent: "center" }}>
                               <button
                                 className="emp-act emp-act--edit"
                                 onClick={() => handleEdit(state)}
@@ -572,9 +581,7 @@ if (loading && view === "list" && states.length === 0) {
                       ))
                     ) : (
                       <tr>
-                        <td colSpan="6" className="emp-empty">
-
-                        </td>
+                        <td colSpan="6" className="emp-empty">No states found</td>
                       </tr>
                     )}
                   </tbody>
@@ -649,34 +656,29 @@ if (loading && view === "list" && states.length === 0) {
                 {/* Country - Full width */}
                 <div className="emp-form-grid-2col" style={{ gridTemplateColumns: "1fr 1fr" }}>
                   <div style={{ marginTop: "5px" }}>
-                    <div className={`emp-field-compact ${!formData.countryId ? 'has-error' : 'has-ok'}`}>
+                    <div className={`emp-field-compact ${isFieldErr('countryId') ? 'has-error' : ''} ${isFieldOk('countryId') ? 'has-ok' : ''}`}>
                       <div className="emp-label-row">
                         <label>Country <span className="req">*</span></label>
                       </div>
                       <select
-                        value={Number(formData.countryId)}
-                        onChange={(e) => handleChange('countryId', Number(e.target.value) )}
+                        value={formData.countryId}
+                        onChange={(e) => handleChange('countryId', e.target.value)}
+                        onBlur={() => handleBlur('countryId')}
+                        disabled={countriesLoading}
                         style={{
-                          width: "100%",
-                          padding: "8px 10px",
-                          border: "1px solid #d1d5db",
-                          borderRadius: "6px",
-                          fontSize: "13px",
-                          backgroundColor: "#fff",
+                          width: "100%", padding: "8px 10px",
+                          border: "1px solid #d1d5db", borderRadius: "6px",
+                          fontSize: "13px", backgroundColor: "#fff",
                         }}
                       >
-                        <option value="">Select Country</option>
+                        <option value="">{countriesLoading ? "Loading countries…" : "Select Country"}</option>
                         {countries.map((country) => (
                           <option key={country.id} value={country.id}>
-                            {country.countryCode} ({country.countryName})
+                            {country.countryName}{country.countryCode ? ` (${country.countryCode})` : ''}
                           </option>
                         ))}
                       </select>
-                      {!formData.countryId && touched.countryId && (
-                        <span className="field-err">
-                          <FaExclamationCircle size={10} /> Please select a country
-                        </span>
-                      )}
+                      <FieldError msg={errors.countryId} />
                     </div>
                   </div>
                 </div>
@@ -700,7 +702,10 @@ if (loading && view === "list" && states.length === 0) {
 
         {/* Status Confirmation Modal */}
         {showStatusModal && (
-          <div className="emp-modal-overlay" onClick={() => setShowStatusModal(false)}>
+          <div
+            className="emp-modal-overlay"
+            onClick={() => !statusUpdating && setShowStatusModal(false)}
+          >
             <div className="emp-modal" onClick={(e) => e.stopPropagation()}>
               <div className="emp-modal-icon">{statusAction.newStatus === "y" ? "✅" : "⛔"}</div>
               <h3 className="emp-modal-title">Confirm Status Change</h3>
@@ -714,8 +719,21 @@ if (loading && view === "list" && states.length === 0) {
                   : "Active states will be available for selection."}
               </p>
               <div className="emp-modal-actions">
-                <button className="emp-modal-cancel" onClick={() => setShowStatusModal(false)}>Cancel</button>
-                <button className="emp-modal-confirm" onClick={confirmStatusChange}>Confirm</button>
+                <button
+                  className="emp-modal-cancel"
+                  onClick={() => setShowStatusModal(false)}
+                  disabled={statusUpdating}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="emp-modal-confirm"
+                  onClick={confirmStatusChange}
+                  disabled={statusUpdating}
+                  style={{ opacity: statusUpdating ? 0.6 : 1, cursor: statusUpdating ? "not-allowed" : "pointer" }}
+                >
+                  {statusUpdating ? "Updating…" : "Confirm"}
+                </button>
               </div>
             </div>
           </div>

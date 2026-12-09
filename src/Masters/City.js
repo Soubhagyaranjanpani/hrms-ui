@@ -1,16 +1,13 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import {
-  FaSearch,
-  FaEdit,
-  FaArrowLeft,
-  FaSave,
-  FaExclamationCircle,
-  FaUserPlus,
-  FaTimes,
+  FaSearch, FaEdit, FaArrowLeft, FaSave, FaExclamationCircle,
+  FaUserPlus, FaTimes
 } from "react-icons/fa";
-import { toast } from "../components/Toast";
-import { STORAGE_KEYS } from "../config/api.config";
+import axios from 'axios';
+import { toast } from '../components/Toast';
+import { BASE_URL, STORAGE_KEYS } from '../config/api.config';
 
+/* ─── Validation Rules ─── */
 const RULES = {
   cityName: {
     required: true,
@@ -19,7 +16,6 @@ const RULES = {
     pattern: /^[a-zA-Z\s]+$/,
     patternMsg: "Only letters and spaces allowed",
   },
-
   cityCode: {
     required: true,
     minLen: 2,
@@ -31,34 +27,13 @@ const RULES = {
 
 const validate = (field, value) => {
   const r = RULES[field];
-
   if (!r) return "";
-
-  const v =
-    typeof value === "string"
-      ? value.trim()
-      : String(value ?? "").trim();
-
-  if (r.required && !v) {
-    return "This field is required";
-  }
-
-  if (!v && !r.required) {
-    return "";
-  }
-
-  if (r.minLen && v.length < r.minLen) {
-    return `Minimum ${r.minLen} characters`;
-  }
-
-  if (r.maxLen && v.length > r.maxLen) {
-    return `Maximum ${r.maxLen} characters`;
-  }
-
-  if (r.pattern && !r.pattern.test(v)) {
-    return r.patternMsg;
-  }
-
+  const v = typeof value === "string" ? value.trim() : String(value ?? "").trim();
+  if (r.required && !v) return "This field is required";
+  if (!v && !r.required) return "";
+  if (r.minLen && v.length < r.minLen) return `Minimum ${r.minLen} characters`;
+  if (r.maxLen && v.length > r.maxLen) return `Maximum ${r.maxLen} characters`;
+  if (r.pattern && !r.pattern.test(v)) return r.patternMsg;
   return "";
 };
 
@@ -69,890 +44,422 @@ const FieldError = ({ msg }) =>
     </span>
   ) : null;
 
-/*
- * State dropdown
- * Keep this list as it was in your original City page.
- */
-const STATES = [
-  { id: 1, name: "Maharashtra", code: "MH" },
-  { id: 2, name: "Gujarat", code: "GJ" },
-  { id: 3, name: "Rajasthan", code: "RJ" },
-  { id: 4, name: "California", code: "CA" },
-  { id: 5, name: "Texas", code: "TX" },
-  { id: 6, name: "New York", code: "NY" },
-  { id: 7, name: "London", code: "LD" },
-  { id: 8, name: "Manchester", code: "MN" },
-  { id: 9, name: "New South Wales", code: "NSW" },
-  { id: 10, name: "Queensland", code: "QLD" },
-];
-
-const API_BASE_URL =
-  "http://localhost:8080/hrms/api/recuirment";
-
 const City = () => {
   const [view, setView] = useState("list");
   const [editMode, setEditMode] = useState(false);
   const [selectedCity, setSelectedCity] = useState(null);
 
   const [cities, setCities] = useState([]);
+  const [states, setStates] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [statesLoading, setStatesLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [statusUpdating, setStatusUpdating] = useState(false);
 
   const [page, setPage] = useState(0);
   const [rowsPerPage] = useState(5);
-
   const [searchName, setSearchName] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [selectedStateFilter, setSelectedStateFilter] = useState("");
 
-  const [selectedStateFilter, setSelectedStateFilter] =
-    useState("");
+  const [showStatusModal, setShowStatusModal] = useState(false);
+  const [statusAction, setStatusAction] = useState({ id: null, newStatus: null, name: "" });
 
-  const [showStatusModal, setShowStatusModal] =
-    useState(false);
-
-  const [statusAction, setStatusAction] = useState({
-    id: null,
-    newStatus: null,
-    name: "",
-  });
-
-  const [formData, setFormData] = useState({
-    cityName: "",
-    cityCode: "",
-    stateId: "",
-  });
-
+  const [formData, setFormData] = useState({ cityName: "", cityCode: "", stateId: "" });
   const [errors, setErrors] = useState({});
   const [touched, setTouched] = useState({});
 
-  /*
-   * =====================================================
-   * SEARCH DEBOUNCE
-   * =====================================================
-   */
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(searchName);
-      setPage(0);
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [searchName]);
-
-  /*
-   * =====================================================
-   * GET ALL CITY API
-   *
-   * GET
-   * /hrms/api/recuirment/getAllCity
-   * =====================================================
-   */
+  // ============================================
+  // AUTH HELPERS
+  // ============================================
   const getAuthToken = () => localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
-
-  const getAllCities = async () => {
-    try {
-      setLoading(true);
-
-      const response = await fetch(
-        `${API_BASE_URL}/getAllCity`,
-        {
-          method: "GET",
-          headers: {
-                  Authorization: `Bearer ${getAuthToken()}`,
-
-            "Content-Type": "application/json",
-          },
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error(
-          `Failed to load cities: ${response.status}`
-        );
-      }
-
-      const data = await response.json();
-
-      console.log(
-        "GET ALL CITY RESPONSE:",
-        data
-      );
-
-      /*
-       * Your backend may return:
-       *
-       * [
-       *   {...}
-       * ]
-       *
-       * OR
-       *
-       * {
-       *   response: [...]
-       * }
-       *
-       * OR
-       *
-       * {
-       *   data: [...]
-       * }
-       */
-
-      const cityList = Array.isArray(data)
-        ? data
-        : data.response ||
-          data.data ||
-          [];
-
-      setCities(cityList);
-      setPage(0);
-    } catch (error) {
-      console.error(
-        "Get all city error:",
-        error
-      );
-
-      toast.warning(
-        "Error",
-        "Unable to load city data"
-      );
-    } finally {
-      setLoading(false);
+  const axiosConfig = {
+    headers: {
+      Authorization: `Bearer ${getAuthToken()}`,
+      'Content-Type': 'application/json'
     }
   };
 
-  /*
-   * =====================================================
-   * GET CITY BY STATE
-   *
-   * GET
-   * /hrms/api/recuirment/getCityByStateId/{stateId}
-   *
-   * This is used when State filter is changed.
-   * =====================================================
-   */
-
-  const getCitiesByState = async (stateId) => {
-    try {
-      setLoading(true);
-
-      const response = await fetch(
-        `${API_BASE_URL}/getCityByStateId/${stateId}`,
-        {
-          method: "GET",
-          headers: {
-            "Content-Type": "application/json",
-          },
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error(
-          `Failed to load cities by state: ${response.status}`
-        );
-      }
-
-      const data = await response.json();
-
-      console.log(
-        "GET CITY BY STATE RESPONSE:",
-        data
-      );
-
-      const cityList = Array.isArray(data)
-        ? data
-        : data.response ||
-          data.data ||
-          [];
-
-      setCities(cityList);
-      setPage(0);
-    } catch (error) {
-      console.error(
-        "Get city by state error:",
-        error
-      );
-
-      toast.warning(
-        "Error",
-        "Unable to load cities for selected state"
-      );
-    } finally {
-      setLoading(false);
+  const ensureToken = () => {
+    if (!getAuthToken()) {
+      toast.error('Authentication Required', 'Please login to continue');
+      return false;
     }
+    return true;
   };
 
-  /*
-   * =====================================================
-   * LOAD CITY DATA WHEN PAGE OPENS
-   * =====================================================
-   */
+  // ============================================
+  // STATE LOOKUP MAP (id -> stateName)
+  // ============================================
+  const stateNameById = useMemo(() => {
+    const map = {};
+    states.forEach((s) => { map[s.id] = s.name; });
+    return map;
+  }, [states]);
 
-  useEffect(() => {
-    getAllCities();
+  // ============================================
+  // FETCH STATES
+  // ============================================
+  const fetchStates = useCallback(async () => {
+    if (!ensureToken()) return;
+    setStatesLoading(true);
+    try {
+      const res = await axios.get(
+        `${BASE_URL}/api/recuirment/getAllState`,
+        axiosConfig
+      );
+      const list = Array.isArray(res.data) ? res.data : (res.data?.response || []);
+      const mapped = list.map((s) => ({
+        id: s.id,
+        name: s.stateName || s.name || '',
+        code: s.stateCode || s.code || '',
+      }));
+      setStates(mapped);
+    } catch (err) {
+      console.error('🔴 [fetchStates] error:', err);
+      toast.error('Error', err.response?.data?.message || 'Failed to load states');
+      setStates([]);
+    } finally {
+      setStatesLoading(false);
+    }
   }, []);
 
-  /*
-   * =====================================================
-   * STATE FILTER
-   * =====================================================
-   */
+  // ============================================
+  // FETCH CITIES (with state-name join)
+  // ============================================
+  const fetchCities = useCallback(async () => {
+    if (!ensureToken()) return;
+    setLoading(true);
+    try {
+      const res = await axios.get(
+        `${BASE_URL}/api/recuirment/getAllCity`,
+        axiosConfig
+      );
+      const list = Array.isArray(res.data) ? res.data : (res.data?.response || []);
 
-  const handleStateFilterChange = async (
-    stateId
-  ) => {
+      const mapped = list.map((item) => {
+        const isActive =
+          String(item.status ?? '').toLowerCase() === 'y' ||
+          item.status === true;
+
+        return {
+          id: item.id,
+          cityName: item.cityName || '',
+          cityCode: item.cityCode || '',
+          stateId: item.stateId ?? null,
+          stateName: item.stateName || stateNameById[item.stateId] || '—',
+          status: isActive ? 'y' : 'n',
+          createdBy: item.lastChangeBy || '—',
+          modifiedDate: item.lastChangeAt || null,
+        };
+      });
+
+      setCities(mapped);
+    } catch (err) {
+      console.error('🔴 [fetchCities] error:', err);
+      toast.error('Error', err.response?.data?.message || 'Failed to fetch cities');
+      setCities([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [stateNameById]);
+
+  // ─── INITIAL LOAD ───
+  useEffect(() => { fetchStates(); }, [fetchStates]);
+  useEffect(() => { fetchCities(); }, [fetchCities]);
+
+  // ─── SEARCH DEBOUNCE ───
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(searchName);
+      setPage(0);
+    }, 500);
+    return () => clearTimeout(t);
+  }, [searchName]);
+
+  // ============================================
+  // FILTER BY STATE
+  // ============================================
+  const handleStateFilterChange = async (stateId) => {
     setSelectedStateFilter(stateId);
-
+    setPage(0);
     if (!stateId) {
-      await getAllCities();
+      await fetchCities();
       return;
     }
-
-    await getCitiesByState(stateId);
-  };
-
-  /*
-   * =====================================================
-   * FORM CHANGE
-   * =====================================================
-   */
-
-  const handleChange = (
-    field,
-    value
-  ) => {
-    setFormData((prev) => ({
-      ...prev,
-      [field]: value,
-    }));
-
-    if (field === "cityName") {
-      setErrors((prev) => ({
-        ...prev,
-        cityName: validate(
-          "cityName",
-          value
-        ),
-      }));
-    }
-
-    if (field === "cityCode") {
-      setErrors((prev) => ({
-        ...prev,
-        cityCode: validate(
-          "cityCode",
-          value
-        ),
-      }));
-    }
-
-    if (field === "stateId") {
-      setErrors((prev) => ({
-        ...prev,
-        stateId: value
-          ? ""
-          : "Please select a state",
-      }));
+    if (!ensureToken()) return;
+    setLoading(true);
+    try {
+      const res = await axios.get(
+        `${BASE_URL}/api/recuirment/getCityByStateId/${stateId}`,
+        axiosConfig
+      );
+      const list = Array.isArray(res.data) ? res.data : (res.data?.response || []);
+      const mapped = list.map((item) => {
+        const isActive =
+          String(item.status ?? '').toLowerCase() === 'y' ||
+          item.status === true;
+        return {
+          id: item.id,
+          cityName: item.cityName || '',
+          cityCode: item.cityCode || '',
+          stateId: item.stateId ?? null,
+          stateName: item.stateName || stateNameById[item.stateId] || '—',
+          status: isActive ? 'y' : 'n',
+          createdBy: item.lastChangeBy || '—',
+          modifiedDate: item.lastChangeAt || null,
+        };
+      });
+      setCities(mapped);
+    } catch (err) {
+      console.error('🔴 [getCityByStateId] error:', err);
+      toast.warning('Error', 'Unable to load cities for selected state');
+    } finally {
+      setLoading(false);
     }
   };
 
-  /*
-   * =====================================================
-   * FIELD BLUR
-   * =====================================================
-   */
+  // ============================================
+  // FORM HANDLERS
+  // ============================================
+  const handleChange = (field, value) => {
+    setFormData((prev) => ({ ...prev, [field]: value }));
+    if (touched[field]) {
+      if (field === "stateId") {
+        setErrors((prev) => ({ ...prev, stateId: value ? "" : "Please select a state" }));
+      } else {
+        setErrors((prev) => ({ ...prev, [field]: validate(field, value) }));
+      }
+    }
+  };
 
   const handleBlur = (field) => {
-    setTouched((prev) => ({
-      ...prev,
-      [field]: true,
-    }));
-
-    if (
-      field === "cityName" ||
-      field === "cityCode"
-    ) {
-      setErrors((prev) => ({
-        ...prev,
-        [field]: validate(
-          field,
-          formData[field]
-        ),
-      }));
-    }
-
+    setTouched((prev) => ({ ...prev, [field]: true }));
     if (field === "stateId") {
-      setErrors((prev) => ({
-        ...prev,
-        stateId: formData.stateId
-          ? ""
-          : "Please select a state",
-      }));
+      setErrors((prev) => ({ ...prev, stateId: formData.stateId ? "" : "Please select a state" }));
+    } else {
+      setErrors((prev) => ({ ...prev, [field]: validate(field, formData[field]) }));
     }
   };
-
-  /*
-   * =====================================================
-   * RESET FORM
-   * =====================================================
-   */
 
   const resetForm = () => {
-    setFormData({
-      cityName: "",
-      cityCode: "",
-      stateId: "",
-    });
-
+    setFormData({ cityName: "", cityCode: "", stateId: "" });
     setErrors({});
     setTouched({});
-    setSelectedCity(null);
     setEditMode(false);
-    setSubmitting(false);
+    setSelectedCity(null);
   };
 
-  /*
-   * =====================================================
-   * SAVE / UPDATE CITY
-   *
-   * POST
-   * /hrms/api/recuirment/saveCity
-   *
-   * PUT
-   * /hrms/api/recuirment/updateCityById/{id}
-   * =====================================================
-   */
+  // ============================================
+  // VALIDATE ENTIRE FORM
+  // ============================================
+  const validateForm = () => {
+    const newErrors = {
+      cityName: validate('cityName', formData.cityName),
+      cityCode: validate('cityCode', formData.cityCode),
+      stateId: formData.stateId ? "" : "Please select a state",
+    };
+    setErrors(newErrors);
+    setTouched({ cityName: true, cityCode: true, stateId: true });
+    return !newErrors.cityName && !newErrors.cityCode && !newErrors.stateId;
+  };
 
+  // ============================================
+  // SUBMIT (Create / Update)
+  // ============================================
   const handleSubmit = async (e) => {
     e.preventDefault();
-
-    const errName = validate(
-      "cityName",
-      formData.cityName
-    );
-
-    const errCode = validate(
-      "cityCode",
-      formData.cityCode
-    );
-
-    setTouched({
-      cityName: true,
-      cityCode: true,
-      stateId: true,
-    });
-
-    setErrors({
-      cityName: errName,
-      cityCode: errCode,
-      stateId: formData.stateId
-        ? ""
-        : "Please select a state",
-    });
-
-    if (!formData.stateId) {
-      toast.warning(
-        "Validation Error",
-        "Please select a state"
-      );
-
+    if (!ensureToken()) return;
+    if (!validateForm()) {
+      toast.warning('Validation Error', 'Please fix the highlighted fields');
       return;
     }
 
-    if (errName || errCode) {
-      toast.warning(
-        "Validation Error",
-        "Please fix the highlighted fields"
-      );
-
-      return;
-    }
-
+    setSubmitting(true);
     try {
-      setSubmitting(true);
-
-      /*
-       * Request body expected by backend
-       */
-      const requestBody = {
-        cityCode:
-          formData.cityCode
-            .trim()
-            .toUpperCase(),
-
-        cityName:
-          formData.cityName.trim(),
-
-        status: editMode
-          ? String(
-              selectedCity?.status || "Y"
-            ).toUpperCase()
-          : "Y",
-
-        stateId:
-          Number(formData.stateId),
+      const payload = {
+        id: selectedCity ? selectedCity.id : 0,
+        cityName: formData.cityName.trim(),
+        cityCode: formData.cityCode.trim().toUpperCase(),
+        status: selectedCity ? (selectedCity.status || 'y') : 'y',
+        stateId: Number(formData.stateId),
       };
 
-      console.log(
-        "CITY REQUEST BODY:",
-        requestBody
-      );
-
-      /*
-       * =========================
-       * UPDATE CITY
-       * =========================
-       */
-
-      if (editMode) {
-        const response = await fetch(
-          `${API_BASE_URL}/updateCityById/${selectedCity.id}`,
-          {
-            method: "PUT",
-            headers: {
-              Authorization: `Bearer ${getAuthToken()}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(
-              requestBody
-            ),
-          }
+      let res;
+      if (selectedCity) {
+        res = await axios.put(
+          `${BASE_URL}/api/recuirment/updateCityById/${selectedCity.id}`,
+          payload,
+          axiosConfig
         );
-
-        if (!response.ok) {
-          const errorText =
-            await response.text();
-
-          console.error(
-            "Update error:",
-            errorText
-          );
-
-          throw new Error(
-            `Update failed: ${response.status}`
-          );
-        }
-
-        const data = await response.text();
-
-        console.log(
-          "UPDATE CITY RESPONSE:",
-          data
-        );
-
-        toast.success(
-          "Success",
-          "City updated successfully"
+      } else {
+        res = await axios.post(
+          `${BASE_URL}/api/recuirment/saveCity`,
+          payload,
+          axiosConfig
         );
       }
 
-      /*
-       * =========================
-       * SAVE CITY
-       * =========================
-       */
-
-      else {
-        const response = await fetch(
-          `${API_BASE_URL}/saveCity`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${getAuthToken()}`,
-              "Content-Type": "application/json"
-            },
-            body: JSON.stringify(
-              requestBody
-            ),
-          }
-        );
-
-        if (!response.ok) {
-          const errorText =
-            await response.text();
-
-          console.error(
-            "Save error:",
-            errorText
-          );
-
-          throw new Error(
-            `Save failed: ${response.status}`
-          );
-        }
-
-        const data = await response.text();
-
-        console.log(
-          "SAVE CITY RESPONSE:",
-          data
-        );
-
+      if (res.status === 200 || res.status === 201) {
         toast.success(
-          "Success",
-          "City created successfully"
+          'Success',
+          selectedCity ? 'City updated successfully' : 'City created successfully'
         );
+        resetForm();
+        setView('list');
+        setPage(0);
+        await fetchCities();
+      } else {
+        throw new Error(res.data?.message || 'Operation failed');
       }
-
-      /*
-       * Refresh table after save/update
-       */
-      await getAllCities();
-
-      resetForm();
-      setView("list");
-    } catch (error) {
-      console.error(
-        "Save/Update city error:",
-        error
-      );
-
-      toast.warning(
-        "Error",
-        error.message ||
-          "Unable to save city"
+    } catch (err) {
+      console.error('🔴 [submit] error:', err);
+      toast.error(
+        'Error',
+        err.response?.data?.message || err.message || 'Something went wrong'
       );
     } finally {
       setSubmitting(false);
     }
   };
 
-  /*
-   * =====================================================
-   * EDIT CITY
-   * =====================================================
-   */
-
   const handleEdit = (city) => {
-    const status = String(
-      city.status || ""
-    ).toLowerCase();
-
-    if (status !== "y") {
-      toast.warning(
-        "Inactive",
-        "Cannot edit an inactive city"
-      );
-
+    if (city.status !== "y") {
+      toast.warning("Inactive", "Cannot edit an inactive city");
       return;
     }
-
     setFormData({
-      cityName:
-        city.cityName || "",
-
-      cityCode:
-        city.cityCode || "",
-
-      stateId: city.stateId
-        ? String(city.stateId)
-        : "",
+      cityName: city.cityName || "",
+      cityCode: city.cityCode || "",
+      stateId: city.stateId ? String(city.stateId) : "",
     });
-
     setSelectedCity(city);
     setEditMode(true);
     setView("form");
   };
 
-  /*
-   * =====================================================
-   * STATUS TOGGLE
-   *
-   * There is no status API provided,
-   * so this only changes local UI state.
-   * =====================================================
-   */
-
-  const handleStatusToggle = (
-    id,
-    currentStatus,
-    name
-  ) => {
-    const normalizedStatus =
-      String(
-        currentStatus || ""
-      ).toLowerCase();
-
-    const newStatus =
-      normalizedStatus === "y"
-        ? "n"
-        : "y";
-
-    setStatusAction({
-      id,
-      newStatus,
-      name,
-    });
-
+  // ============================================
+  // STATUS TOGGLE
+  // ============================================
+  const handleStatusToggle = (id, currentStatus, name) => {
+    const newStatus = currentStatus === "y" ? "n" : "y";
+    setStatusAction({ id, newStatus, name });
     setShowStatusModal(true);
   };
 
-  /*
-   * =====================================================
-   * CONFIRM STATUS CHANGE
-   * =====================================================
-   */
+  const confirmStatusChange = async () => {
+    const { id, newStatus, name } = statusAction;
+    if (!ensureToken()) return;
 
-  const confirmStatusChange =
-    async () => {
-      const {
-        id,
-        newStatus,
-        name,
-      } = statusAction;
-
-      setCities((prev) =>
-        prev.map((city) =>
-          city.id === id
-            ? {
-                ...city,
-                status: newStatus,
-              }
-            : city
-        )
+    setStatusUpdating(true);
+    try {
+      const res = await axios.put(
+        `${BASE_URL}/api/recuirment/updateCityStatus/${id}`,
+        { status: newStatus },
+        axiosConfig
       );
 
-      toast.success(
-        "Status Updated",
-        `${name} status changed`
-      );
-
-      setShowStatusModal(false);
-
-      setStatusAction({
-        id: null,
-        newStatus: null,
-        name: "",
-      });
-    };
-
-  /*
-   * =====================================================
-   * FILTER SEARCH
-   * =====================================================
-   */
-
-  const filteredCities =
-    cities.filter((city) => {
-      const search =
-        debouncedSearch
-          .trim()
-          .toLowerCase();
-
-      if (!search) {
-        return true;
+      if (res.status === 200 || res.status === 201 || res.status === 204) {
+        setCities((prev) =>
+          prev.map((c) => (c.id === id ? { ...c, status: newStatus } : c))
+        );
+        toast.success(
+          "Status Updated",
+          `${name} is now ${newStatus === "y" ? "Active" : "Inactive"}`
+        );
+        setShowStatusModal(false);
+        setStatusAction({ id: null, newStatus: null, name: "" });
+      } else {
+        throw new Error(res.data?.message || "Failed to update status");
       }
-
-      const cityName = String(
-        city.cityName || ""
-      ).toLowerCase();
-
-      const cityCode = String(
-        city.cityCode || ""
-      ).toLowerCase();
-
-      const stateName = String(
-        city.stateName || ""
-      ).toLowerCase();
-
-      return (
-        cityName.includes(search) ||
-        cityCode.includes(search) ||
-        stateName.includes(search)
+    } catch (err) {
+      console.error("🔴 [updateCityStatus] error:", err);
+      toast.error(
+        "Error",
+        err.response?.data?.message || err.message || "Failed to update status"
       );
+    } finally {
+      setStatusUpdating(false);
+    }
+  };
+
+  // ============================================
+  // FILTER + SORT
+  // ============================================
+  const filteredCities = cities
+    .filter((c) => {
+      const q = debouncedSearch.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        String(c.cityName || "").toLowerCase().includes(q) ||
+        String(c.cityCode || "").toLowerCase().includes(q) ||
+        String(c.stateName || "").toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      if (a.status === "y" && b.status === "n") return -1;
+      if (a.status === "n" && b.status === "y") return 1;
+      return 0;
     });
 
-  /*
-   * =====================================================
-   * PAGINATION
-   * =====================================================
-   */
-
-  const totalItems =
-    filteredCities.length;
-
-  const totalPages = Math.ceil(
-    totalItems / rowsPerPage
-  );
-
-  const startIndex =
-    page * rowsPerPage;
-
-  const currentCities =
-    filteredCities.slice(
-      startIndex,
-      startIndex + rowsPerPage
-    );
-
-  /*
-   * If search/filter reduces page count,
-   * keep page within valid range.
-   */
+  const totalItems = filteredCities.length;
+  const totalPages = Math.ceil(totalItems / rowsPerPage);
+  const startIndex = page * rowsPerPage;
+  const currentCities = filteredCities.slice(startIndex, startIndex + rowsPerPage);
 
   useEffect(() => {
-    if (
-      totalPages > 0 &&
-      page >= totalPages
-    ) {
+    if (totalPages > 0 && page >= totalPages) {
       setPage(totalPages - 1);
     }
   }, [page, totalPages]);
 
-  /*
-   * =====================================================
-   * PAGINATION RANGE
-   * =====================================================
-   */
-
   const getPaginationRange = () => {
-    const pages = [];
-
-    if (totalPages <= 5) {
-      for (
-        let i = 0;
-        i < totalPages;
-        i++
-      ) {
-        pages.push(i);
-      }
-
-      return pages;
+    const delta = 2;
+    const range = [];
+    const left = Math.max(0, page - delta);
+    const right = Math.min(totalPages - 1, page + delta);
+    if (left > 0) {
+      range.push(0);
+      if (left > 1) range.push("...");
     }
-
-    pages.push(0);
-
-    if (page > 2) {
-      pages.push("...");
+    for (let i = left; i <= right; i++) range.push(i);
+    if (right < totalPages - 1) {
+      if (right < totalPages - 2) range.push("...");
+      range.push(totalPages - 1);
     }
-
-    const start = Math.max(
-      1,
-      page - 1
-    );
-
-    const end = Math.min(
-      totalPages - 2,
-      page + 1
-    );
-
-    for (
-      let i = start;
-      i <= end;
-      i++
-    ) {
-      pages.push(i);
-    }
-
-    if (page < totalPages - 3) {
-      pages.push("...");
-    }
-
-    pages.push(totalPages - 1);
-
-    return pages;
+    return range;
   };
 
-  /*
-   * =====================================================
-   * FIELD UI HELPERS
-   * =====================================================
-   */
-
-  const isFieldErr = (field) => {
-    return Boolean(
-      touched[field] &&
-        errors[field]
-    );
-  };
-
-  const isFieldOk = (field) => {
-    if (field === "stateId") {
-      return Boolean(
-        touched[field] &&
-          formData[field] &&
-          !errors[field]
-      );
-    }
-
-    return Boolean(
-      touched[field] &&
-        formData[field] &&
-        !errors[field]
-    );
-  };
-
-  /*
-   * =====================================================
-   * UI
-   * =====================================================
-   */
+  const isFieldOk = (f) => touched[f] && !errors[f] && formData[f]?.toString().trim();
+  const isFieldErr = (f) => touched[f] && !!errors[f];
 
   return (
     <>
       <div className="emp-root">
-
-        <div
-          className="emp-header"
-          style={
-            view === "form"
-              ? {
-                  justifyContent:
-                    "space-between",
-                }
-              : {}
-          }
-        >
+        {/* Header */}
+        <div className="emp-header" style={view === "form" ? { justifyContent: "space-between" } : {}}>
           {view === "form" ? (
             <>
               <div>
-                <h1 className="emp-title">
-                  {editMode
-                    ? "Edit City"
-                    : "Add City"}
-                </h1>
-
+                <h1 className="emp-title">{editMode ? "Edit City" : "Add City"}</h1>
                 <p className="emp-subtitle">
-                  {editMode
-                    ? "Update city information"
-                    : "Enter new city details"}
+                  {editMode ? "Update city information" : "Enter new city details"}
                 </p>
               </div>
-
-              <button
-                className="emp-back-btn"
-                onClick={() => {
-                  resetForm();
-                  setView("list");
-                }}
-              >
-                <FaArrowLeft size={12} />{" "}
-                Back
+              <button className="emp-back-btn" onClick={() => { resetForm(); setView("list"); }}>
+                <FaArrowLeft size={12} /> Back
               </button>
             </>
           ) : (
             <>
               <div className="emp-header-left">
                 <div>
-                  <h1 className="emp-title">
-                    City Directory
-                  </h1>
-
-                  <p className="emp-subtitle">
-                    {totalItems} total cities
-                  </p>
+                  <h1 className="emp-title">City Directory</h1>
+                  <p className="emp-subtitle">{totalItems} total cities</p>
                 </div>
               </div>
-
-              <button
-                className="emp-add-btn"
-                onClick={() => {
-                  resetForm();
-                  setView("form");
-                }}
-              >
-                <FaUserPlus size={13} />{" "}
-                Add City
+              <button className="emp-add-btn" onClick={() => { resetForm(); setView("form"); }}>
+                <FaUserPlus size={13} /> Add City
               </button>
             </>
           )}
@@ -962,82 +469,38 @@ const City = () => {
           <>
             <div className="emp-search-bar">
               <div className="emp-search-wrap">
-                <FaSearch
-                  className="emp-search-icon"
-                  size={12}
-                />
-
+                <FaSearch className="emp-search-icon" size={12} />
                 <input
                   className="emp-search-input"
                   type="text"
                   placeholder="Search by city name, code or state…"
                   value={searchName}
-                  onChange={(e) =>
-                    setSearchName(
-                      e.target.value
-                    )
-                  }
+                  onChange={(e) => setSearchName(e.target.value)}
                 />
-
                 {searchName && (
-                  <button
-                    className="emp-search-clear"
-                    onClick={() =>
-                      setSearchName("")
-                    }
-                  >
+                  <button className="emp-search-clear" onClick={() => setSearchName("")}>
                     <FaTimes size={11} />
                   </button>
                 )}
               </div>
 
-              <div
-                style={{
-                  marginLeft: "10px",
-                  minWidth: "220px",
-                }}
-              >
+              <div style={{ marginLeft: "10px", minWidth: "220px" }}>
                 <select
-                  value={
-                    selectedStateFilter
-                  }
-                  onChange={(e) =>
-                    handleStateFilterChange(
-                      e.target.value
-                    )
-                  }
+                  value={selectedStateFilter}
+                  onChange={(e) => handleStateFilterChange(e.target.value)}
+                  disabled={statesLoading}
                   style={{
-                    width: "100%",
-                    padding:
-                      "8px 10px",
-                    border:
-                      "1px solid #d1d5db",
-                    borderRadius:
-                      "6px",
-                    fontSize: "13px",
-                    backgroundColor:
-                      "#fff",
+                    width: "100%", padding: "8px 10px",
+                    border: "1px solid #d1d5db", borderRadius: "6px",
+                    fontSize: "13px", backgroundColor: "#fff",
                   }}
                 >
-                  <option value="">
-                    All States
-                  </option>
-
-                  {STATES.map(
-                    (state) => (
-                      <option
-                        key={
-                          state.id
-                        }
-                        value={
-                          state.id
-                        }
-                      >
-                        {state.name} (
-                        {state.code})
-                      </option>
-                    )
-                  )}
+                  <option value="">{statesLoading ? "Loading states…" : "All States"}</option>
+                  {states.map((state) => (
+                    <option key={state.id} value={state.id}>
+                      {state.name}{state.code ? ` (${state.code})` : ''}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -1047,252 +510,72 @@ const City = () => {
                 <table className="emp-table">
                   <thead>
                     <tr>
-                      <th style={{ width: 44 }}>
-                        #
-                      </th>
-
-                      <th>
-                        City Code
-                      </th>
-
-                      <th>
-                        City Name
-                      </th>
-
-                      <th>
-                        State
-                      </th>
-
-                      <th
-                        style={{
-                          width: 80,
-                        }}
-                      >
-                        Status
-                      </th>
-
-                      <th
-                        style={{
-                          width: 100,
-                          textAlign:
-                            "center",
-                        }}
-                      >
-                        Action
-                      </th>
+                      <th style={{ width: 44 }}>#</th>
+                      <th>City Code</th>
+                      <th>City Name</th>
+                      <th>State</th>
+                      <th style={{ width: 80 }}>Status</th>
+                      <th style={{ width: 100, textAlign: "center" }}>Action</th>
                     </tr>
                   </thead>
-
                   <tbody>
                     {loading ? (
                       <tr>
-                        <td
-                          colSpan="6"
-                          className="emp-empty"
-                        >
-                          <div className="emp-empty-inner">
-                            <p>
-                              Loading cities...
-                            </p>
-                          </div>
+                        <td colSpan="6" className="emp-empty">
+                          <span className="emp-spinner" style={{ marginRight: 8, display: "inline-block", verticalAlign: "middle" }} />
+                          Loading cities…
                         </td>
                       </tr>
-                    ) : currentCities.length >
-                      0 ? (
-                      currentCities.map(
-                        (
-                          city,
-                          idx
-                        ) => {
-                          const normalizedStatus =
-                            String(
-                              city.status ||
-                                ""
-                            ).toLowerCase();
-
-                          return (
-                            <tr
-                              key={
-                                city.id
-                              }
-                              className="emp-row"
+                    ) : currentCities.length > 0 ? (
+                      currentCities.map((city, idx) => (
+                        <tr key={city.id} className="emp-row">
+                          <td className="emp-sno">{startIndex + idx + 1}</td>
+                          <td><div>{city.cityCode || "—"}</div></td>
+                          <td><div className="emp-name">{city.cityName || "—"}</div></td>
+                          <td>{city.stateName || "—"}</td>
+                          <td>
+                            <div
+                              onClick={() => handleStatusToggle(city.id, city.status, city.cityName)}
+                              style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}
                             >
-                              <td className="emp-sno">
-                                {startIndex +
-                                  idx +
-                                  1}
-                              </td>
-
-                              <td>
-                                {city.cityCode ||
-                                  "—"}
-                              </td>
-
-                              <td>
-                                <div className="emp-name">
-                                  {city.cityName ||
-                                    "—"}
-                                </div>
-                              </td>
-
-                              <td>
-                                {
-                                  city.stateName
-                                }
-                              </td>
-
-                              <td>
-                                <div
-                                  onClick={() =>
-                                    handleStatusToggle(
-                                      city.id,
-                                      city.status,
-                                      city.cityName
-                                    )
-                                  }
-                                  style={{
-                                    display:
-                                      "flex",
-                                    alignItems:
-                                      "center",
-                                    gap: "6px",
-                                    cursor:
-                                      "pointer",
-                                  }}
-                                >
-                                  <div
-                                    style={{
-                                      width:
-                                        "28px",
-                                      height:
-                                        "16px",
-                                      borderRadius:
-                                        "50px",
-                                      backgroundColor:
-                                        normalizedStatus ===
-                                        "y"
-                                          ? "var(--accent-indigo)"
-                                          : "var(--border-medium)",
-                                      position:
-                                        "relative",
-                                      transition:
-                                        "0.2s",
-                                    }}
-                                  >
-                                    <div
-                                      style={{
-                                        width:
-                                          "12px",
-                                        height:
-                                          "12px",
-                                        borderRadius:
-                                          "50%",
-                                        backgroundColor:
-                                          "white",
-                                        position:
-                                          "absolute",
-                                        top: "2px",
-                                        left:
-                                          normalizedStatus ===
-                                          "y"
-                                            ? "14px"
-                                            : "2px",
-                                        transition:
-                                          "0.2s",
-                                        boxShadow:
-                                          "0 1px 2px rgba(0,0,0,0.2)",
-                                      }}
-                                    />
-                                  </div>
-
-                                  <span
-                                    style={{
-                                      fontSize:
-                                        "11px",
-                                      fontWeight:
-                                        "500",
-                                      color:
-                                        normalizedStatus ===
-                                        "y"
-                                          ? "var(--accent-indigo)"
-                                          : "var(--text-muted)",
-                                    }}
-                                  >
-                                    {normalizedStatus ===
-                                    "y"
-                                      ? "Active"
-                                      : "Inactive"}
-                                  </span>
-                                </div>
-                              </td>
-
-                              <td>
-                                <div
-                                  className="emp-actions"
-                                  style={{
-                                    display:
-                                      "flex",
-                                    gap: "4px",
-                                    justifyContent:
-                                      "center",
-                                  }}
-                                >
-                                  <button
-                                    className="emp-act emp-act--edit"
-                                    onClick={() =>
-                                      handleEdit(
-                                        city
-                                      )
-                                    }
-                                    title={
-                                      normalizedStatus !==
-                                      "y"
-                                        ? "Cannot edit inactive city"
-                                        : "Edit"
-                                    }
-                                    style={{
-                                      opacity:
-                                        normalizedStatus !==
-                                        "y"
-                                          ? 0.5
-                                          : 1,
-                                    }}
-                                    disabled={
-                                      normalizedStatus !==
-                                      "y"
-                                    }
-                                  >
-                                    <FaEdit
-                                      size={12}
-                                    />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        }
-                      )
+                              <div style={{
+                                width: "28px", height: "16px", borderRadius: "50px",
+                                backgroundColor: city.status === "y" ? "var(--accent-indigo)" : "var(--border-medium)",
+                                position: "relative", transition: "0.2s",
+                              }}>
+                                <div style={{
+                                  width: "12px", height: "12px", borderRadius: "50%",
+                                  backgroundColor: "white", position: "absolute", top: "2px",
+                                  left: city.status === "y" ? "14px" : "2px",
+                                  transition: "0.2s", boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
+                                }} />
+                              </div>
+                              <span style={{
+                                fontSize: "11px", fontWeight: "500",
+                                color: city.status === "y" ? "var(--accent-indigo)" : "var(--text-muted)",
+                              }}>
+                                {city.status === "y" ? "Active" : "Inactive"}
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            <div className="emp-actions" style={{ display: "flex", gap: "4px", justifyContent: "center" }}>
+                              <button
+                                className="emp-act emp-act--edit"
+                                onClick={() => handleEdit(city)}
+                                title={city.status !== "y" ? "Cannot edit inactive city" : "Edit"}
+                                style={{ opacity: city.status !== "y" ? 0.5 : 1 }}
+                                disabled={city.status !== "y"}
+                              >
+                                <FaEdit size={12} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
                     ) : (
                       <tr>
-                        <td
-                          colSpan="6"
-                          className="emp-empty"
-                        >
-                          <div className="emp-empty-inner">
-                            <span className="emp-empty-icon">
-                              🏙️
-                            </span>
-
-                            <p>
-                              No cities found
-                            </p>
-
-                            <small>
-                              Try a different
-                              search or state
-                            </small>
-                          </div>
-                        </td>
+                        <td colSpan="6" className="emp-empty">No cities found</td>
                       </tr>
                     )}
                   </tbody>
@@ -1300,95 +583,24 @@ const City = () => {
               </div>
 
               {totalItems > 0 && (
-                <div
-                  className="emp-pagination"
-                  style={{
-                    justifyContent:
-                      "space-between",
-                    flexWrap:
-                      "wrap",
-                  }}
-                >
-                  <div
-                    style={{
-                      display:
-                        "flex",
-                      alignItems:
-                        "center",
-                      gap: "12px",
-                    }}
-                  >
+                <div className="emp-pagination" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
                     <span className="emp-page-info">
-                      Showing{" "}
-                      {startIndex + 1}
-                      –
-                      {Math.min(
-                        startIndex +
-                          rowsPerPage,
-                        totalItems
-                      )}{" "}
-                      of{" "}
-                      {totalItems}{" "}
-                      cities
+                      Showing {startIndex + 1}–{Math.min(startIndex + rowsPerPage, totalItems)} of {totalItems} cities
                     </span>
                   </div>
-
                   <div className="emp-page-controls">
-                    <button
-                      className="emp-page-btn"
-                      disabled={
-                        page === 0
-                      }
-                      onClick={() =>
-                        setPage(
-                          page - 1
-                        )
-                      }
-                    >
-                      ← Prev
-                    </button>
-
-                    {getPaginationRange().map(
-                      (pg, i) =>
-                        pg ===
-                        "..." ? (
-                          <span
-                            key={`dots-${i}`}
-                            className="emp-page-dots"
-                          >
-                            …
-                          </span>
-                        ) : (
-                          <button
-                            key={pg}
-                            className={`emp-page-num ${
-                              pg === page
-                                ? "active"
-                                : ""
-                            }`}
-                            onClick={() =>
-                              setPage(pg)
-                            }
-                          >
-                            {pg + 1}
-                          </button>
-                        )
+                    <button className="emp-page-btn" disabled={page === 0} onClick={() => setPage(page - 1)}>← Prev</button>
+                    {getPaginationRange().map((pg, i) =>
+                      pg === "..." ? (
+                        <span key={`dots-${i}`} className="emp-page-dots">…</span>
+                      ) : (
+                        <button key={pg} className={`emp-page-num ${pg === page ? "active" : ""}`} onClick={() => setPage(pg)}>
+                          {pg + 1}
+                        </button>
+                      )
                     )}
-
-                    <button
-                      className="emp-page-btn"
-                      disabled={
-                        page + 1 >=
-                        totalPages
-                      }
-                      onClick={() =>
-                        setPage(
-                          page + 1
-                        )
-                      }
-                    >
-                      Next →
-                    </button>
+                    <button className="emp-page-btn" disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>Next →</button>
                   </div>
                 </div>
               )}
@@ -1396,336 +608,119 @@ const City = () => {
           </>
         ) : (
           <div className="emp-form-wrap">
-            <form
-              onSubmit={handleSubmit}
-              noValidate
-              className="emp-form-compact"
-            >
+            <form onSubmit={handleSubmit} noValidate className="emp-form-compact">
               <div className="emp-form-section-compact">
-                <div className="emp-section-label">
-                  City Information
-                </div>
+                <div className="emp-section-label">City Information</div>
 
-                <div
-                  className="emp-form-grid-2col"
-                  style={{
-                    gridTemplateColumns:
-                      "1fr 1fr",
-                  }}
-                >
-                  <div
-                    className={`emp-field-compact ${
-                      isFieldErr(
-                        "cityName"
-                      )
-                        ? "has-error"
-                        : ""
-                    } ${
-                      isFieldOk(
-                        "cityName"
-                      )
-                        ? "has-ok"
-                        : ""
-                    }`}
-                  >
+                <div className="emp-form-grid-2col" style={{ gridTemplateColumns: "1fr 1fr" }}>
+                  <div className={`emp-field-compact ${isFieldErr('cityName') ? 'has-error' : ''} ${isFieldOk('cityName') ? 'has-ok' : ''}`}>
                     <div className="emp-label-row">
-                      <label>
-                        City Name{" "}
-                        <span className="req">
-                          *
-                        </span>
-                      </label>
+                      <label>City Name <span className="req">*</span></label>
                     </div>
-
                     <input
                       type="text"
                       placeholder="e.g., Mumbai"
-                      value={
-                        formData.cityName
-                      }
+                      value={formData.cityName}
                       maxLength={50}
-                      onChange={(e) =>
-                        handleChange(
-                          "cityName",
-                          e.target.value
-                        )
-                      }
-                      onBlur={() =>
-                        handleBlur(
-                          "cityName"
-                        )
-                      }
+                      onChange={(e) => handleChange('cityName', e.target.value)}
+                      onBlur={() => handleBlur('cityName')}
                     />
-
-                    <FieldError
-                      msg={
-                        errors.cityName
-                      }
-                    />
+                    <FieldError msg={errors.cityName} />
                   </div>
 
-                  <div
-                    className={`emp-field-compact ${
-                      isFieldErr(
-                        "cityCode"
-                      )
-                        ? "has-error"
-                        : ""
-                    } ${
-                      isFieldOk(
-                        "cityCode"
-                      )
-                        ? "has-ok"
-                        : ""
-                    }`}
-                  >
+                  <div className={`emp-field-compact ${isFieldErr('cityCode') ? 'has-error' : ''} ${isFieldOk('cityCode') ? 'has-ok' : ''}`}>
                     <div className="emp-label-row">
-                      <label>
-                        City Code{" "}
-                        <span className="req">
-                          *
-                        </span>
-                      </label>
+                      <label>City Code <span className="req">*</span></label>
                     </div>
-
                     <input
                       type="text"
                       placeholder="e.g., BOM"
-                      value={
-                        formData.cityCode
-                      }
+                      value={formData.cityCode}
                       maxLength={5}
-                      onChange={(e) =>
-                        handleChange(
-                          "cityCode",
-                          e.target.value.toUpperCase()
-                        )
-                      }
-                      onBlur={() =>
-                        handleBlur(
-                          "cityCode"
-                        )
-                      }
-                      style={{
-                        textTransform:
-                          "uppercase",
-                      }}
+                      onChange={(e) => handleChange('cityCode', e.target.value.toUpperCase())}
+                      onBlur={() => handleBlur('cityCode')}
+                      style={{ textTransform: 'uppercase' }}
                     />
-
-                    <FieldError
-                      msg={
-                        errors.cityCode
-                      }
-                    />
+                    <FieldError msg={errors.cityCode} />
                   </div>
                 </div>
 
-                <div
-                  className="emp-form-grid-2col"
-                  style={{
-                    gridTemplateColumns:
-                      "1fr 1fr",
-                    marginTop: "12px",
-                  }}
-                >
-                  <div
-                    className={`emp-field-compact ${
-                      !formData.stateId &&
-                      touched.stateId
-                        ? "has-error"
-                        : ""
-                    } ${
-                      formData.stateId
-                        ? "has-ok"
-                        : ""
-                    }`}
-                  >
+                <div className="emp-form-grid-2col" style={{ gridTemplateColumns: "1fr 1fr", marginTop: "12px" }}>
+                  <div className={`emp-field-compact ${isFieldErr('stateId') ? 'has-error' : ''} ${isFieldOk('stateId') ? 'has-ok' : ''}`}>
                     <div className="emp-label-row">
-                      <label>
-                        State{" "}
-                        <span className="req">
-                          *
-                        </span>
-                      </label>
+                      <label>State <span className="req">*</span></label>
                     </div>
-
                     <select
-                      value={
-                        formData.stateId
-                      }
-                      onChange={(e) =>
-                        handleChange(
-                          "stateId",
-                          e.target.value
-                        )
-                      }
-                      onBlur={() =>
-                        handleBlur(
-                          "stateId"
-                        )
-                      }
+                      value={formData.stateId}
+                      onChange={(e) => handleChange('stateId', e.target.value)}
+                      onBlur={() => handleBlur('stateId')}
+                      disabled={statesLoading}
                       style={{
-                        width: "100%",
-                        padding:
-                          "8px 10px",
-                        border:
-                          "1px solid #d1d5db",
-                        borderRadius:
-                          "6px",
-                        fontSize:
-                          "13px",
-                        backgroundColor:
-                          "#fff",
+                        width: "100%", padding: "8px 10px",
+                        border: "1px solid #d1d5db", borderRadius: "6px",
+                        fontSize: "13px", backgroundColor: "#fff",
                       }}
                     >
-                      <option value="">
-                        Select State
-                      </option>
-
-                      {STATES.map(
-                        (state) => (
-                          <option
-                            key={
-                              state.id
-                            }
-                            value={
-                              state.id
-                            }
-                          >
-                            {state.name} (
-                            {state.code})
-                          </option>
-                        )
-                      )}
+                      <option value="">{statesLoading ? "Loading states…" : "Select State"}</option>
+                      {states.map((state) => (
+                        <option key={state.id} value={state.id}>
+                          {state.name}{state.code ? ` (${state.code})` : ''}
+                        </option>
+                      ))}
                     </select>
-
-                    {!formData.stateId &&
-                      touched.stateId && (
-                        <span className="field-err">
-                          <FaExclamationCircle
-                            size={10}
-                          />{" "}
-                          Please select a
-                          state
-                        </span>
-                      )}
+                    <FieldError msg={errors.stateId} />
                   </div>
                 </div>
               </div>
 
               <div className="emp-form-actions">
-                <button
-                  type="button"
-                  className="emp-cancel-btn"
-                  onClick={() => {
-                    resetForm();
-                    setView("list");
-                  }}
-                >
+                <button type="button" className="emp-cancel-btn" onClick={() => { resetForm(); setView('list'); }}>
                   Cancel
                 </button>
-
-                <button
-                  type="submit"
-                  className="emp-add-btn"
-                  disabled={
-                    submitting
+                <button type="submit" className="emp-add-btn" disabled={submitting} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  {submitting
+                    ? <><span className="emp-spinner" /> {editMode ? 'Updating…' : 'Creating…'}</>
+                    : <><FaSave size={12} /> {editMode ? 'Update City' : 'Create City'}</>
                   }
-                  style={{
-                    display:
-                      "inline-flex",
-                    alignItems:
-                      "center",
-                    gap: "6px",
-                  }}
-                >
-                  {submitting ? (
-                    <>
-                      <span className="emp-spinner" />
-
-                      {editMode
-                        ? "Updating…"
-                        : "Creating…"}
-                    </>
-                  ) : (
-                    <>
-                      <FaSave size={12} />
-
-                      {editMode
-                        ? "Update City"
-                        : "Create City"}
-                    </>
-                  )}
                 </button>
               </div>
             </form>
           </div>
         )}
 
+        {/* Status Confirmation Modal */}
         {showStatusModal && (
           <div
             className="emp-modal-overlay"
-            onClick={() =>
-              setShowStatusModal(false)
-            }
+            onClick={() => !statusUpdating && setShowStatusModal(false)}
           >
-            <div
-              className="emp-modal"
-              onClick={(e) =>
-                e.stopPropagation()
-              }
-            >
-              <div className="emp-modal-icon">
-                {statusAction.newStatus ===
-                "y"
-                  ? "✅"
-                  : "⛔"}
-              </div>
-
-              <h3 className="emp-modal-title">
-                Confirm Status Change
-              </h3>
-
+            <div className="emp-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="emp-modal-icon">{statusAction.newStatus === "y" ? "✅" : "⛔"}</div>
+              <h3 className="emp-modal-title">Confirm Status Change</h3>
               <p className="emp-modal-body">
-                Are you sure you want to{" "}
-                <strong>
-                  {statusAction.newStatus ===
-                  "y"
-                    ? "activate"
-                    : "deactivate"}
-                </strong>{" "}
-                <strong>
-                  {statusAction.name}
-                </strong>
-                ?
+                Are you sure you want to <strong>{statusAction.newStatus === "y" ? "activate" : "deactivate"}</strong>{" "}
+                <strong>{statusAction.name}</strong>?
               </p>
-
               <p className="emp-modal-warn">
-                {statusAction.newStatus ===
-                "n"
+                {statusAction.newStatus === "n"
                   ? "Inactive cities cannot be edited until reactivated."
                   : "Active cities will be available for selection."}
               </p>
-
               <div className="emp-modal-actions">
                 <button
                   className="emp-modal-cancel"
-                  onClick={() =>
-                    setShowStatusModal(
-                      false
-                    )
-                  }
+                  onClick={() => setShowStatusModal(false)}
+                  disabled={statusUpdating}
                 >
                   Cancel
                 </button>
-
                 <button
                   className="emp-modal-confirm"
-                  onClick={
-                    confirmStatusChange
-                  }
+                  onClick={confirmStatusChange}
+                  disabled={statusUpdating}
+                  style={{ opacity: statusUpdating ? 0.6 : 1, cursor: statusUpdating ? "not-allowed" : "pointer" }}
                 >
-                  Confirm
+                  {statusUpdating ? "Updating…" : "Confirm"}
                 </button>
               </div>
             </div>
