@@ -395,7 +395,7 @@ const resetExperienceForm = () => {
   };
 
   // ──────────────── FETCH ALL EMPLOYEES ────────────────
-  const fetchEmployees = useCallback(async () => {
+  const fetchEmployees = useCallback(async (moveUpdatedEmployeeToBottom = null) => {
     setLoading(true);
     try {
       let rawList = [];
@@ -453,14 +453,28 @@ const resetExperienceForm = () => {
         ...emp,
         name: cleanName(emp.name || `${emp.firstName || ''} ${emp.lastName || ''}`.trim())
       }));
-      setAllEmployees(cleaned);
+      let orderedEmployees = cleaned;
+      if (moveUpdatedEmployeeToBottom != null) {
+        const updatedIndex = cleaned.findIndex(
+          emp => String(emp.id) === String(moveUpdatedEmployeeToBottom)
+        );
+        if (updatedIndex !== -1) {
+          orderedEmployees = [
+            ...cleaned.slice(0, updatedIndex),
+            ...cleaned.slice(updatedIndex + 1),
+            cleaned[updatedIndex]
+          ];
+          setPage(Math.max(0, Math.ceil(orderedEmployees.length / rowsPerPage) - 1));
+        }
+      }
+      setAllEmployees(orderedEmployees);
     } catch (err) {
       toast.error('Error', err.response?.data?.message || 'Failed to fetch employees');
       setAllEmployees([]);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [rowsPerPage]);
 
   const resolveEmpBranchName = useCallback((emp) => {
     if (!emp) return '';
@@ -1056,16 +1070,7 @@ const resetExperienceForm = () => {
       'Address', 'Bank Account', 'UAN', 'PAN'
     ];
     
-    const sampleData = [
-      'John Doe', 'john@example.com', 'pass123', '9876543210', '1',
-      '1', '1', '1', '2024-01-01',
-      '123 Main St', '1234567890', '123456789012', 'ABCDE1234F'
-    ];
-    
-    const csvContent = [
-      headers.join(','),
-      sampleData.join(',')
-    ].join('\n');
+    const csvContent = headers.join(',');
     
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
@@ -1191,7 +1196,7 @@ const resetExperienceForm = () => {
           toast.success('Success', 'Employee updated successfully');
           resetForm();
           setView('list');
-          fetchEmployees();
+          await fetchEmployees(selectedEmployee.id);
         } else {
           toast.error('Error', res.data?.message || 'Failed to update');
         }

@@ -8,10 +8,11 @@ import {
 } from 'react-icons/fa';
 import { toast } from '../components/Toast';
 import axios from "axios";
-import { BASE_URL, STORAGE_KEYS } from "../config/api.config";
+import { BASE_URL, STORAGE_KEYS, extractArray } from "../config/api.config";
 
 const EmployeeSkillMaster = ({ user, onCancel }) => {
  const [employees, setEmployees] = useState([]);
+ const [employeeOptions, setEmployeeOptions] = useState([]);
 const [empLoading, setEmpLoading] = useState(false);
 const [empError, setEmpError] = useState(null);
 const [employeeSearchTerm, setEmployeeSearchTerm] = useState('');
@@ -38,7 +39,7 @@ const [showSkillDropdown, setShowSkillDropdown] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [showStatusModal, setShowStatusModal] = useState(false);
-const [statusAction, setStatusAction] = useState({ id: null, name: '', newStatus: '' });
+const [statusAction, setStatusAction] = useState({ recordIds: [], name: '', newStatus: '' });
  const [viewEmployee, setViewEmployee] = useState(null);
 const [showViewModal, setShowViewModal] = useState(false);
 
@@ -64,80 +65,12 @@ const ensureToken = () => {
   return true;
 };
 
-  const DUMMY_EMPLOYEES = [
-    { id: 1, name: 'John Doe', code: 'EMP001', department: 'IT', designation: 'Software Engineer' },
-    { id: 2, name: 'Jane Smith', code: 'EMP002', department: 'HR', designation: 'HR Manager' },
-    { id: 3, name: 'Mike Johnson', code: 'EMP003', department: 'IT', designation: 'Senior Developer' },
-    { id: 4, name: 'Sarah Williams', code: 'EMP004', department: 'Sales', designation: 'Sales Manager' },
-    { id: 5, name: 'David Brown', code: 'EMP005', department: 'Finance', designation: 'Accountant' }
-  ];
-
 // AVAILABLE_SKILLS ab hardcoded nahi hai — API se aaye `skills` state se derive ho raha hai (sirf isActive:true wale)
 const AVAILABLE_SKILLS = skills.map(skill => skill.name);
 
 const filteredSkillList = AVAILABLE_SKILLS.filter(skill =>
   skill.toLowerCase().includes(skillSearchTerm.toLowerCase())
 );
-
-  // Employee Skills Data
-  const EMPLOYEE_SKILLS = {
-    1: [
-      { skill: 'React.js', proficiency: 'Expert', yearsOfExperience: 4, lastUsed: '2024-01-15', certified: true },
-      { skill: 'Node.js', proficiency: 'Advanced', yearsOfExperience: 3, lastUsed: '2024-01-10', certified: true },
-      { skill: 'MongoDB', proficiency: 'Intermediate', yearsOfExperience: 2, lastUsed: '2023-12-20', certified: false },
-      { skill: 'JavaScript', proficiency: 'Expert', yearsOfExperience: 5, lastUsed: '2024-01-15', certified: true }
-    ],
-    2: [
-      { skill: 'HR Management', proficiency: 'Expert', yearsOfExperience: 7, lastUsed: '2024-01-10', certified: true },
-      { skill: 'Payroll Processing', proficiency: 'Advanced', yearsOfExperience: 5, lastUsed: '2024-01-05', certified: true },
-      { skill: 'Recruitment', proficiency: 'Expert', yearsOfExperience: 6, lastUsed: '2024-01-12', certified: true }
-    ],
-    3: [
-      { skill: 'Python', proficiency: 'Expert', yearsOfExperience: 5, lastUsed: '2024-01-15', certified: true },
-      { skill: 'AWS', proficiency: 'Advanced', yearsOfExperience: 3, lastUsed: '2024-01-10', certified: true },
-      { skill: 'Docker', proficiency: 'Advanced', yearsOfExperience: 3, lastUsed: '2024-01-08', certified: false },
-      { skill: 'Kubernetes', proficiency: 'Intermediate', yearsOfExperience: 2, lastUsed: '2023-12-15', certified: false }
-    ],
-    4: [
-      { skill: 'Salesforce', proficiency: 'Expert', yearsOfExperience: 8, lastUsed: '2024-01-14', certified: true },
-      { skill: 'CRM', proficiency: 'Advanced', yearsOfExperience: 6, lastUsed: '2024-01-10', certified: true }
-    ],
-    5: [
-      { skill: 'Financial Accounting', proficiency: 'Expert', yearsOfExperience: 6, lastUsed: '2024-01-15', certified: true },
-      { skill: 'Tally', proficiency: 'Advanced', yearsOfExperience: 4, lastUsed: '2024-01-12', certified: true },
-      { skill: 'Excel', proficiency: 'Expert', yearsOfExperience: 7, lastUsed: '2024-01-15', certified: true }
-    ],
-    6: [
-      { skill: 'Digital Marketing', proficiency: 'Expert', yearsOfExperience: 5, lastUsed: '2024-01-15', certified: true },
-      { skill: 'SEO', proficiency: 'Advanced', yearsOfExperience: 4, lastUsed: '2024-01-10', certified: true },
-      { skill: 'Google Analytics', proficiency: 'Advanced', yearsOfExperience: 3, lastUsed: '2024-01-08', certified: true }
-    ],
-    7: [
-      { skill: 'Operations Management', proficiency: 'Expert', yearsOfExperience: 8, lastUsed: '2024-01-15', certified: true },
-      { skill: 'Supply Chain', proficiency: 'Advanced', yearsOfExperience: 5, lastUsed: '2024-01-10', certified: false }
-    ],
-    8: [
-      { skill: 'Product Management', proficiency: 'Expert', yearsOfExperience: 6, lastUsed: '2024-01-15', certified: true },
-      { skill: 'Agile', proficiency: 'Expert', yearsOfExperience: 5, lastUsed: '2024-01-12', certified: true },
-      { skill: 'JIRA', proficiency: 'Advanced', yearsOfExperience: 4, lastUsed: '2024-01-10', certified: false }
-    ]
-  };
-
-  const DESIGNATIONS = [
-  'Software Engineer',
-  'Senior Developer',
-  'Tech Lead',
-  'Product Manager',
-  'HR Manager',
-  'HR Executive',
-  'Sales Manager',
-  'Marketing Manager',
-  'Operations Manager',
-  'Accountant'
-];
-
-  const departments = ['IT', 'HR', 'Finance', 'Sales', 'Marketing', 'Operations'];
-  const designations = ['Software Engineer', 'Senior Developer', 'Tech Lead', 'HR Manager', 'Sales Manager', 'Accountant', 'Marketing Manager', 'Operations Manager', 'Product Manager'];
 
   // ===== FETCH SKILLS FROM API (flag=0 → isActive true list) =====
   const fetchSkills = async () => {
@@ -169,6 +102,35 @@ const filteredSkillList = AVAILABLE_SKILLS.filter(skill =>
     fetchSkills();
   }, []);
 
+  const fetchEmployeeOptions = async () => {
+    if (!ensureToken()) return;
+    try {
+      const res = await axios.get(`${BASE_URL}/api/employees?page=0&size=200`, axiosConfig);
+      const options = extractArray(res.data)
+        .map((employee) => {
+          const name = employee.name || employee.employeeName ||
+            `${employee.firstName || ''} ${employee.lastName || ''}`.trim();
+          return {
+            ...employee,
+            id: employee.id ?? employee.employeeId,
+            name,
+            code: employee.employeeCode || employee.employeeNumber || employee.code || '',
+          };
+        })
+        .filter((employee) => employee.id != null && employee.name);
+      setEmployeeOptions(options);
+    } catch (err) {
+      console.error('Fetch employee options error:', err);
+      toast.error('Error', err.response?.data?.message || 'Failed to fetch employees');
+      setEmployeeOptions([]);
+    }
+  };
+
+  useEffect(() => {
+    fetchEmployeeOptions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const fetchEmployees = async () => {
     if (!ensureToken()) return;
     setEmpLoading(true);
@@ -193,15 +155,29 @@ const filteredSkillList = AVAILABLE_SKILLS.filter(skill =>
             status: 'Active',      // not provided at employee level by this API
             joiningDate: '',
             retirementDate: null,
-            skills: []
+            skills: [],
+            skillRecords: []
           };
         }
+        grouped[empId].skillRecords.push({
+          id: row.id,
+          skillId: row.skillId,
+          skillName: row.skillName,
+          isActive: row.isActive === true
+        });
         if (row.isActive && row.skillName) {
           grouped[empId].skills.push(row.skillName);
         }
       });
 
-      setEmployees(Object.values(grouped));
+      const groupedEmployees = Object.values(grouped).map((employee) => ({
+        ...employee,
+        status: employee.skillRecords.length > 0 &&
+          employee.skillRecords.every((record) => record.isActive)
+          ? 'Active'
+          : 'Inactive'
+      }));
+      setEmployees(groupedEmployees);
     } catch (err) {
       console.error('Fetch employee-skill error:', err);
       toast.error('Error', err.response?.data?.message || 'Failed to fetch employee skill data');
@@ -243,15 +219,15 @@ useEffect(() => {
   const startIndex = page * rowsPerPage;
   const currentEmployees = filteredEmployees.slice(startIndex, startIndex + rowsPerPage);
 
-  const employeeSearchResults = DUMMY_EMPLOYEES.filter(emp => {
+  const employeeSearchResults = employeeOptions.filter(emp => {
     const search = employeeSearchTerm.toLowerCase();
     return emp.name.toLowerCase().includes(search) || emp.code.toLowerCase().includes(search);
   });
 
  const handleEmployeeSelect = (employee) => {
   setSelectedEmployee(employee);
-  const existingEmployee = employees.find(e => e.id === employee.id);
-  const existingSkills = existingEmployee?.skills || [];
+   const existingEmployee = employees.find(e => String(e.id) === String(employee.id));
+   const existingSkills = editingEmployee ? existingEmployee?.skills || [] : [];
   
   setFormData(prev => ({
     ...prev,
@@ -282,7 +258,7 @@ useEffect(() => {
     return;
   }
   
-  const emp = DUMMY_EMPLOYEES.find(e => e.id === employee.id);
+  const emp = employeeOptions.find(e => String(e.id) === String(employee.id));
   setSelectedEmployee(emp || null);
   setEditingEmployee(employee);
   setFormData({
@@ -297,38 +273,43 @@ useEffect(() => {
 };
 
   // Status Toggle
-const handleStatusToggle = (id, name, currentStatus) => {
-  const newStatus = currentStatus === 'Active' ? 'Inactive' : 'Active';
+const handleStatusToggle = (employee) => {
+  const { name, status, skillRecords = [] } = employee;
+  const recordIds = skillRecords.map((record) => record.id).filter((id) => id != null);
+  if (recordIds.length === 0) {
+    toast.error('Unable to update status', 'Employee skill record IDs are missing');
+    return;
+  }
+
+  const newStatus = status === 'Active' ? 'Inactive' : 'Active';
   setStatusAction({
-    id,
+    recordIds,
     name,
     newStatus
   });
   setShowStatusModal(true);
 };
 
-const confirmStatusChange = () => {
-  const { id, newStatus } = statusAction;
-  
-  const updatedEmployees = employees.map(emp => {
-    if (emp.id === id) {
-      return { ...emp, status: newStatus };
+const confirmStatusChange = async () => {
+  if (!ensureToken()) return;
+  const { recordIds, newStatus } = statusAction;
+  const active = newStatus === 'Active';
+  try {
+    for (const id of recordIds) {
+      await axios.put(
+        `${BASE_URL}/employee-skill/${id}/status?active=${active}`,
+        null,
+        axiosConfig
+      );
     }
-    return emp;
-  });
-  setEmployees(updatedEmployees);
-  
-  if (filteredEmployees.length > 0) {
-    setFilteredEmployees(filteredEmployees.map(emp => {
-      if (emp.id === id) {
-        return { ...emp, status: newStatus };
-      }
-      return emp;
-    }));
+    setShowStatusModal(false);
+    toast.success('Status Updated', `Employee skills for ${statusAction.name} are now ${newStatus}`);
+    await fetchEmployees();
+  } catch (err) {
+    console.error('Update employee skill status error:', err);
+    toast.error('Error', err.response?.data?.message || err.message || 'Failed to update employee skill status');
+    await fetchEmployees();
   }
-  
-  setShowStatusModal(false);
-  toast.success('Status Updated', `Employee ${statusAction.name} is now ${newStatus}`);
 };
 
   const handleChange = (field, value) => {
@@ -353,38 +334,118 @@ const confirmStatusChange = () => {
 
   const validateForm = () => {
     const newErrors = {};
-    if (!formData.name) newErrors.name = 'Employee Name is required';
+    if (!formData.name || (!editingEmployee && selectedEmployee?.id == null)) {
+      newErrors.name = 'Select an employee';
+    }
     // if (!formData.joiningDate) newErrors.joiningDate = 'Joining Date is required';
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
   e.preventDefault();
+  if (!ensureToken()) return;
   if (!validateForm()) {
     toast.warning('Validation Error', 'Please fill all required fields');
     return;
   }
+
+  if (!editingEmployee && formData.skills.length === 0) {
+    toast.warning('Validation Error', 'Select at least one skill');
+    return;
+  }
   
-  const employeeData = {
-    id: editingEmployee ? editingEmployee.id : Date.now(),
-    name: formData.name,
-    department: formData.department,
-    designation: formData.designation,
-    status: formData.status,
-    joiningDate: formData.joiningDate,
-    retirementDate: formData.retirementDate || null,
-    skills: formData.skills || [] 
-  };
+  const selectedSkills = formData.skills
+    .map((skillName) => skills.find((skill) => skill.name === skillName))
+    .filter((skill) => skill?.id != null);
+
+  if (selectedSkills.length !== formData.skills.length) {
+    toast.error('Error', 'One or more selected skills are no longer available. Refresh and try again.');
+    return;
+  }
+
+  const requestBody = (skill) => ({
+    employeeId: selectedEmployee?.id ?? editingEmployee?.id,
+    skillId: skill.id
+  });
 
   if (editingEmployee) {
-    setEmployees(employees.map(emp => emp.id === editingEmployee.id ? employeeData : emp));
-    toast.success('Success', 'Employee updated successfully');
-    setEditingEmployee(null);
+    const records = editingEmployee.skillRecords || [];
+    if (records.some((record) => record.id == null)) {
+      toast.error('Unable to update', 'Employee skill record IDs are missing');
+      return;
+    }
+
+    const selectedSkillIds = new Set(selectedSkills.map((skill) => String(skill.id)));
+    try {
+      for (const skill of selectedSkills) {
+        const existingRecord = records.find((record) => (
+          record.skillId != null
+            ? String(record.skillId) === String(skill.id)
+            : record.skillName === skill.name
+        ));
+
+        if (existingRecord) {
+          if (!existingRecord.isActive) {
+            await axios.put(
+              `${BASE_URL}/employee-skill/${existingRecord.id}/status?active=true`,
+              null,
+              axiosConfig
+            );
+          }
+          await axios.put(
+            `${BASE_URL}/employee-skill/${existingRecord.id}`,
+            requestBody(skill),
+            axiosConfig
+          );
+        } else {
+          await axios.post(`${BASE_URL}/employee-skill`, requestBody(skill), axiosConfig);
+        }
+      }
+
+      for (const record of records) {
+        const isSelected = record.skillId != null
+          ? selectedSkillIds.has(String(record.skillId))
+          : selectedSkills.some((skill) => skill.name === record.skillName);
+        if (record.isActive && !isSelected) {
+          await axios.put(
+            `${BASE_URL}/employee-skill/${record.id}/status?active=false`,
+            null,
+            axiosConfig
+          );
+        }
+      }
+
+      toast.success('Success', 'Employee skills updated successfully');
+    } catch (err) {
+      console.error('Update employee skill error:', err);
+      toast.error('Error', err.response?.data?.message || err.message || 'Failed to update employee skills');
+      await fetchEmployees();
+      return;
+    }
   } else {
-    setEmployees([employeeData, ...employees]);
-    toast.success('Success', 'Employee added successfully');
+    let createdCount = 0;
+    try {
+      for (const skill of selectedSkills) {
+        await axios.post(`${BASE_URL}/employee-skill`, requestBody(skill), axiosConfig);
+        createdCount += 1;
+      }
+      toast.success('Success', 'Employee skills created successfully');
+    } catch (err) {
+      console.error('Create employee skill error:', err);
+      const message = err.response?.data?.message || err.message || 'Failed to create employee skills';
+      toast.error(
+        'Error',
+        createdCount > 0
+          ? `Created ${createdCount} of ${selectedSkills.length} skills. ${message}`
+          : message
+      );
+      if (createdCount > 0) await fetchEmployees();
+      return;
+    }
   }
+
+  await fetchEmployees();
   resetForm();
   setShowForm(false);
   setPage(0);
@@ -877,7 +938,7 @@ const skills = emp.skills || [];                      return (
   <div 
     className="d-flex align-items-center gap-1" 
     style={{ cursor: 'pointer' }}
-    onClick={() => handleStatusToggle(emp.id, emp.name, emp.status)}
+    onClick={() => handleStatusToggle(emp)}
   >
     <div style={{
       width: '28px',
@@ -1002,7 +1063,25 @@ const skills = emp.skills || [];                      return (
 
       {/* Skills Details Modal */}
       {showDetails && selectedRecord && (
-        <div className="modal show d-block" style={{ backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 1050 }}>
+        <div className="modal show d-block" style={{
+          position: 'fixed',
+          top: 0,
+          right: 0,
+          bottom: 0,
+          left: 0,
+          width: '100%',
+          height: '100%',
+          maxWidth: 'none',
+          maxHeight: 'none',
+          display: 'flex',
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          borderRadius: 0,
+          overflowY: 'auto',
+          backgroundColor: 'rgba(0,0,0,0.5)',
+          zIndex: 1050
+        }}>
           <div className="modal-dialog modal-dialog-centered modal-lg">
             <div className="modal-content">
               <div className="modal-header bg-primary text-white">
@@ -1118,8 +1197,23 @@ const skills = emp.skills || [];                      return (
 )}
 {/* View Employee Details Modal */}
 {showViewModal && viewEmployee && (
-  <div className="modal show d-block" style={{ 
-    backgroundColor: 'rgba(0,0,0,0.5)', 
+  <div className="modal show d-block" style={{
+    position: 'fixed',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    width: '100%',
+    height: '100%',
+    maxWidth: 'none',
+    maxHeight: 'none',
+    display: 'flex',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 0,
+    overflowY: 'auto',
+    backgroundColor: 'rgba(0,0,0,0.5)',
     zIndex: 1050
   }}>
     <div className="modal-dialog modal-dialog-centered modal-md">
