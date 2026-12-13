@@ -364,28 +364,40 @@ const confirmStatusChange = async () => {
     return;
   }
 
+  const employeeId = Number(selectedEmployee?.id ?? editingEmployee?.id);
+  if (!Number.isSafeInteger(employeeId) || employeeId <= 0) {
+    toast.error('Validation Error', 'Select a valid employee');
+    return;
+  }
+  if (selectedSkills.some((skill) => !Number.isSafeInteger(Number(skill.id)) || Number(skill.id) <= 0)) {
+    toast.error('Validation Error', 'One or more selected skills have an invalid ID');
+    return;
+  }
+
   const requestBody = (skill) => ({
-    employeeId: selectedEmployee?.id ?? editingEmployee?.id,
-    skillId: skill.id
+    employeeId,
+    skillId: Number(skill.id)
   });
 
   if (editingEmployee) {
     const records = editingEmployee.skillRecords || [];
-    if (records.some((record) => record.id == null)) {
+    if (records.some((record) => !Number.isSafeInteger(Number(record.id)) || Number(record.id) <= 0)) {
       toast.error('Unable to update', 'Employee skill record IDs are missing');
       return;
     }
 
-    const selectedSkillIds = new Set(selectedSkills.map((skill) => String(skill.id)));
+    const updatedRecordIds = new Set();
     try {
       for (const skill of selectedSkills) {
         const existingRecord = records.find((record) => (
-          record.skillId != null
+          !updatedRecordIds.has(record.id) &&
+          (record.skillId != null
             ? String(record.skillId) === String(skill.id)
-            : record.skillName === skill.name
-        ));
+            : record.skillName === skill.name)
+        )) || records.find((record) => !updatedRecordIds.has(record.id));
 
         if (existingRecord) {
+          updatedRecordIds.add(existingRecord.id);
           if (!existingRecord.isActive) {
             await axios.put(
               `${BASE_URL}/employee-skill/${existingRecord.id}/status?active=true`,
@@ -404,10 +416,7 @@ const confirmStatusChange = async () => {
       }
 
       for (const record of records) {
-        const isSelected = record.skillId != null
-          ? selectedSkillIds.has(String(record.skillId))
-          : selectedSkills.some((skill) => skill.name === record.skillName);
-        if (record.isActive && !isSelected) {
+        if (record.isActive && !updatedRecordIds.has(record.id)) {
           await axios.put(
             `${BASE_URL}/employee-skill/${record.id}/status?active=false`,
             null,
