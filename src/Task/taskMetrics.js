@@ -71,7 +71,20 @@ export const computeRoleDashboardMetrics = (
     const changeReq = list.filter(t => t.status === 'CHANGE_REQUESTED').length;
     const rejected = list.filter(t => t.status === 'REJECTED').length;
 
+    const subtasksCount = list.filter(t => Boolean(t.parentTaskId || t.parentId)).length +
+      list.reduce((acc, t) => acc + (Array.isArray(t.subtasks) ? t.subtasks.length : 0), 0);
+    const dailySubs = safeSubs.filter(s => !s.finalSubmission).length;
+    const empPendingReviews = inReview + changeReq + safeSubs.filter(s => s.status === 'SUBMITTED').length;
+
     return {
+      totalTasks: total,
+      pendingTasks: pending,
+      inProgressTasks: inProgress,
+      completedTasks: completed,
+      overdueTasks: overdue,
+      subtasksCount,
+      dailySubmissionsCount: dailySubs || safeSubs.length,
+      pendingReviews: empPendingReviews,
       myTotalTasks: total,
       myPendingTasks: pending,
       myInProgressTasks: inProgress,
@@ -81,7 +94,7 @@ export const computeRoleDashboardMetrics = (
       changeReq,
       rejected,
       completionRate: total > 0 ? Math.round((completed / total) * 100) : 0,
-      dailySubmissionsCount: safeSubs.length,
+      dailySubmissionsTotal: safeSubs.length,
     };
   }
 
@@ -125,15 +138,21 @@ export const computeRoleDashboardMetrics = (
     const pendingTaskReviews = reviewTaskIds.size + uncountedFinalTaskIds.size;
     const pendingReviews = pendingTaskReviews + reviewableDailySubmissions;
     const total = combined.length;
+    const dailySubmissionsCount = safeSubs.filter(s => !s.finalSubmission).length;
 
     return {
+      totalTasks: total,
+      pendingTasks: combined.filter(t => t.status === 'PENDING_APPROVAL').length,
+      inProgressTasks: combined.filter(t => t.status === 'IN_PROGRESS').length,
+      completedTasks: completed,
+      overdueTasks: overdue,
+      subtasksCount: teamSubtasks.length,
+      dailySubmissionsCount,
+      pendingReviews,
       myAssignedTasks: myAssigned.length,
       myTeamSubtasks: teamSubtasks.length,
-      completedTasks: completed,
-      pendingReviews,
       pendingTaskReviews,
       reviewableSubmissions: reviewableDailySubmissions,
-      overdueTasks: overdue,
       total,
       pending: combined.filter(t => t.status === 'PENDING_APPROVAL').length,
       active: combined.filter(t => t.status === 'IN_PROGRESS').length,
@@ -172,6 +191,8 @@ export const computeRoleDashboardMetrics = (
 
   const pendingTaskReviews = inReview + changeReq + uncountedFinalTaskIds.size;
   const pendingReviews = pendingTaskReviews + pendingDailySubmissions;
+  const subtasksCount = collectUniqueSubtasks(safeTasks).length;
+  const dailySubmissionsCount = safeSubs.filter(s => !s.finalSubmission).length;
 
   return {
     totalTasks: total,
@@ -179,6 +200,8 @@ export const computeRoleDashboardMetrics = (
     inProgressTasks: active,
     completedTasks: completed,
     overdueTasks: overdue,
+    subtasksCount,
+    dailySubmissionsCount,
     pendingReviews,
     pendingTaskReviews,
     pendingSubmissions: pendingDailySubmissions,

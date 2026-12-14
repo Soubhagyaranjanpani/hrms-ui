@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Chart as ChartJS,
@@ -15,7 +15,7 @@ import {
   FaExclamationTriangle, FaArrowRight, FaEye, FaEdit, FaPlus,
   FaChartBar, FaClipboardCheck, FaChevronLeft,
   FaChevronRight, FaCalendarAlt, FaBuilding, FaSitemap, FaStar,
-  FaUserCheck, FaFileAlt
+  FaUserCheck, FaFileAlt, FaSyncAlt
 } from 'react-icons/fa';
 import {
   API_ENDPOINTS,
@@ -40,13 +40,13 @@ import {
   fetchScopedEmployeesPool,
   scopeTasksForCurrentUser,
   flattenUniqueTasks,
-  isTaskAssignedToIds,
   canUserEditTask,
   hydrateMissingSubtasks
 } from './taskScope';
 import { computeRoleDashboardMetrics, computeRoleNavBadges } from './taskMetrics';
 import { parseReview } from './taskRating';
 import TaskModuleNav from './TaskModuleNav';
+import TaskDetailDrawer from './TaskDetailDrawer';
 import { toast } from '../components/Toast';
 import LoadingSpinner from '../components/LoadingSpinner';
 import './TaskModule.css';
@@ -161,12 +161,17 @@ export default function TaskDashboard({ user }) {
   const [selectedDept,    setSelectedDept]    = useState('ALL');
   const [selectedManager, setSelectedManager] = useState('ALL');
 
-  // Table filters & pagination
-  const [statusFilter,   setStatusFilter]   = useState('ALL'); // 'ALL' | status enum | 'OVERDUE' | 'PENDING_REVIEWS' | 'MY_ASSIGNED' | 'TEAM_SUBTASKS'
+  // Table filters & pagination (5 records per page)
+  const [statusFilter,   setStatusFilter]   = useState('ALL'); // 'ALL' | status enum | 'OVERDUE' | 'SUBTASKS' | 'DAILY_SUBMISSIONS' | 'PENDING_REVIEWS'
   const [priorityFilter, setPriorityFilter] = useState('ALL');
+  const [assigneeFilter, setAssigneeFilter] = useState('ALL');
+  const [dueDateFilter,  setDueDateFilter]  = useState('');
   const [searchTerm,     setSearchTerm]     = useState('');
   const [currentPage,    setCurrentPage]    = useState(1);
-  const [pageSize,       setPageSize]       = useState(6);
+  const [pageSize,       setPageSize]       = useState(5);
+  const [drawerTaskId,   setDrawerTaskId]   = useState(null);
+  const [showAnalytics,  setShowAnalytics]  = useState(false);
+  const taskTableRef = useRef(null);
 
   const loadDashboardData = useCallback(async () => {
     setLoading(true);
@@ -534,25 +539,36 @@ export default function TaskDashboard({ user }) {
     };
   }, [scopedTasks]);
 
-  // My org scope for Manager/Employee filtering
-  const { myIds, myName } = useMemo(
-    () => getMyOrgScope(scopedTeamEmployees, currentUser),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [scopedTeamEmployees, userRole]
-  );
+  const employeeFilterOptions = useMemo(() => {
+    const set = new Set();
+    flattenUniqueTasks(scopedTasks).forEach(t => {
+      const name = cleanPersonName(t.assignedTo);
+      if (name) set.add(name);
+    });
+    return [...set].sort();
+  }, [scopedTasks]);
 
-  // For Manager: expand table rows to include team subtasks when viewing TEAM_SUBTASKS or PENDING_REVIEWS
+  const dailySubmissionTaskIds = useMemo(() => {
+    return new Set(
+      scopedSubmissions
+        .filter(s => !s.finalSubmission && s.taskId != null)
+        .map(s => String(s.taskId))
+    );
+  }, [scopedSubmissions]);
+
   const displayTaskPool = useMemo(() => {
-    if (!isManager) return scopedTasks;
     const all = flattenUniqueTasks(scopedTasks);
-    if (statusFilter === 'TEAM_SUBTASKS') {
+    if (statusFilter === 'SUBTASKS') {
       return all.filter(t => Boolean(t.parentTaskId || t.parentId));
     }
-    if (statusFilter === 'MY_ASSIGNED') {
-      return scopedTasks.filter(t => !(t.parentTaskId || t.parentId) && isTaskAssignedToIds(t, myIds, myName));
+    if (statusFilter === 'DAILY_SUBMISSIONS') {
+      return all.filter(t => dailySubmissionTaskIds.has(String(t.id)));
+    }
+    if (statusFilter === 'PENDING_REVIEWS') {
+      return all;
     }
     return scopedTasks;
-  }, [isManager, scopedTasks, statusFilter, myIds, myName]);
+  }, [scopedTasks, statusFilter, dailySubmissionTaskIds]);
 
   const pendingSubTaskIds = useMemo(() => {
     return new Set(
@@ -575,12 +591,25 @@ export default function TaskDashboard({ user }) {
             t.status === 'CHANGE_REQUESTED' ||
             pendingSubTaskIds.has(String(t.id));
           if (!isRev) return false;
-        } else if (statusFilter !== 'ALL' && statusFilter !== 'MY_ASSIGNED' && statusFilter !== 'TEAM_SUBTASKS') {
+        } else if (
+          statusFilter !== 'ALL' &&
+          statusFilter !== 'SUBTASKS' &&
+          statusFilter !== 'DAILY_SUBMISSIONS'
+        ) {
           if (t.status !== statusFilter) return false;
         }
 
-        if (priorityFilter !== 'ALL') {
-          if (normalizePriority(t.priority) !== priorityFilter) return false;
+        if (priorityFilter !== 'ALL' && normalizePriority(t.priority) !== priorityFilter) {
+          return false;
+        }
+
+        if (assigneeFilter !== 'ALL' && cleanPersonName(t.assignedTo) !== assigneeFilter) {
+          return false;
+        }
+
+        if (dueDateFilter) {
+          const dStr = toLocalDateStr(t.dueDate);
+          if (!dStr || dStr > dueDateFilter) return false;
         }
 
         if (!searchTerm.trim()) return true;
@@ -595,7 +624,7 @@ export default function TaskDashboard({ user }) {
         );
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [displayTaskPool, statusFilter, priorityFilter, searchTerm, branches, departments, pendingSubTaskIds]);
+  }, [displayTaskPool, statusFilter, priorityFilter, assigneeFilter, dueDateFilter, searchTerm, branches, departments, pendingSubTaskIds]);
 
   const totalPages = Math.max(1, Math.ceil(tableTasks.length / pageSize));
 
@@ -608,9 +637,14 @@ export default function TaskDashboard({ user }) {
     return tableTasks.slice(start, start + pageSize);
   }, [tableTasks, currentPage, pageSize]);
 
-  const toggleStatusFilter = (target) => {
+  const toggleStatusFilter = (target, shouldScroll = false) => {
     setStatusFilter(prev => (prev === target && target !== 'ALL' ? 'ALL' : target));
     setCurrentPage(1);
+    if (shouldScroll && typeof taskTableRef.current?.scrollIntoView === 'function') {
+      requestAnimationFrame(() => {
+        taskTableRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      });
+    }
   };
 
   const getPageNumbers = () => {
@@ -629,25 +663,102 @@ export default function TaskDashboard({ user }) {
 
   const startItem = tableTasks.length === 0 ? 0 : (currentPage - 1) * pageSize + 1;
   const endItem   = Math.min(currentPage * pageSize, tableTasks.length);
-  const hasTableFilters = statusFilter !== 'ALL' || priorityFilter !== 'ALL' || searchTerm.trim() !== '';
+  const hasTableFilters =
+    statusFilter !== 'ALL' ||
+    priorityFilter !== 'ALL' ||
+    assigneeFilter !== 'ALL' ||
+    Boolean(dueDateFilter) ||
+    searchTerm.trim() !== '';
+
+  const summaryCards = [
+    {
+      key: 'ALL',
+      label: 'Total Tasks',
+      value: roleMetrics.totalTasks ?? kpis.total,
+      icon: <FaTasks />,
+      accentBg: '#fdf2f8',
+      accentColor: '#9d174d',
+      sub: 'All authorized tasks',
+    },
+    {
+      key: 'PENDING_APPROVAL',
+      label: 'Pending Tasks',
+      value: roleMetrics.pendingTasks ?? kpis.pending,
+      icon: <FaClock />,
+      accentBg: '#fef3c7',
+      accentColor: '#d97706',
+      sub: 'Awaiting acceptance',
+    },
+    {
+      key: 'IN_PROGRESS',
+      label: 'In Progress',
+      value: roleMetrics.inProgressTasks ?? kpis.active,
+      icon: <FaSpinner />,
+      accentBg: '#dbeafe',
+      accentColor: '#2563eb',
+      sub: 'Active execution',
+    },
+    {
+      key: 'COMPLETED',
+      label: 'Completed',
+      value: roleMetrics.completedTasks ?? kpis.completed,
+      icon: <FaCheckCircle />,
+      accentBg: '#dcfce7',
+      accentColor: '#15803d',
+      sub: `${roleMetrics.completionRate ?? kpis.completionRate}% complete`,
+    },
+    {
+      key: 'OVERDUE',
+      label: 'Overdue',
+      value: roleMetrics.overdueTasks ?? kpis.overdue,
+      icon: <FaExclamationTriangle />,
+      accentBg: '#fee2e2',
+      accentColor: '#dc2626',
+      sub: 'Past due date',
+    },
+    {
+      key: 'SUBTASKS',
+      label: 'Subtasks',
+      value: roleMetrics.subtasksCount ?? 0,
+      icon: <FaSitemap />,
+      accentBg: '#f3e8ff',
+      accentColor: '#7c3aed',
+      sub: 'Assigned subtasks',
+    },
+    {
+      key: 'DAILY_SUBMISSIONS',
+      label: 'Daily Submissions',
+      value: roleMetrics.dailySubmissionsCount ?? 0,
+      icon: <FaFileAlt />,
+      accentBg: '#ecfeff',
+      accentColor: '#0891b2',
+      sub: 'Logged daily updates',
+    },
+    {
+      key: 'PENDING_REVIEWS',
+      label: 'Pending Reviews',
+      value: roleMetrics.pendingReviews ?? kpis.pendingReviews,
+      icon: <FaClipboardCheck />,
+      accentBg: '#ffedd5',
+      accentColor: '#ea580c',
+      sub: 'Awaiting review',
+    },
+  ];
 
   return (
     <div className="tm-page tm-page--compact">
-      {/* Executive Header */}
+      {/* Compact Header */}
       <div className="tm-exec-hero">
         <div className="tm-header-left">
           <div className="tm-header-icon">
             <FaChartBar />
           </div>
           <div>
-            <h1 className="tm-title">
-              {isAdmin ? 'Organization Task Dashboard' : isHR ? 'Department Task Dashboard' : isEmployee ? 'My Work Dashboard' : 'Team Task Dashboard'}
-            </h1>
+            <h1 className="tm-title">Task Management</h1>
             <p className="tm-subtitle">
               <span className="tm-role-pill">{userRole}</span>
-              <span>{new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</span>
               <span className={`tm-health-pill ${kpis.overdue === 0 ? 'tm-health-pill--ok' : 'tm-health-pill--warn'}`}>
-                {kpis.overdue === 0 ? `${kpis.completionRate}% Completion · On Track` : `${kpis.completionRate}% Completion · ${kpis.overdue} Overdue`}
+                {kpis.completionRate}% Complete · {kpis.overdue} Overdue
               </span>
             </p>
           </div>
@@ -657,9 +768,17 @@ export default function TaskDashboard({ user }) {
           <button
             type="button"
             className="tm-btn tm-btn-secondary"
-            onClick={() => navigate('/performance')}
+            onClick={loadDashboardData}
+            title="Refresh tasks"
           >
-            <FaStar size={11} /> Performance
+            <FaSyncAlt size={11} /> Refresh
+          </button>
+          <button
+            type="button"
+            className="tm-btn tm-btn-secondary"
+            onClick={() => setShowAnalytics(prev => !prev)}
+          >
+            <FaChartBar size={11} /> {showAnalytics ? 'Hide Charts' : 'Analytics'}
           </button>
           {canCreate && (
             <button
@@ -670,13 +789,6 @@ export default function TaskDashboard({ user }) {
               <FaPlus size={11} /> Create Task
             </button>
           )}
-          <button
-            type="button"
-            className="tm-btn tm-btn-secondary"
-            onClick={() => navigate('/TaskList')}
-          >
-            Task List <FaArrowRight size={10} />
-          </button>
         </div>
       </div>
 
@@ -778,179 +890,25 @@ export default function TaskDashboard({ user }) {
         </div>
       )}
 
-      {/* Role-Based Dashboard Counters */}
-      {isEmployee ? (
-        <div className="tm-kpi-grid tm-kpi-grid--compact tm-kpi-grid--5">
+      {/* 4x2 Compact Dashboard Summary Cards */}
+      <div className="tm-kpi-grid tm-kpi-grid--compact tm-kpi-grid--8">
+        {summaryCards.map(card => (
           <KpiCard
-            label="My Total Tasks"
-            value={roleMetrics.myTotalTasks ?? 0}
-            icon={<FaTasks />}
-            accentBg="#eef2ff"
-            accentColor="#4f46e5"
-            sub="Assigned to me"
-            active={statusFilter === 'ALL'}
-            onClick={() => toggleStatusFilter('ALL')}
+            key={card.key}
+            label={card.label}
+            value={card.value}
+            icon={card.icon}
+            accentBg={card.accentBg}
+            accentColor={card.accentColor}
+            sub={card.sub}
+            active={statusFilter === card.key}
+            onClick={() => toggleStatusFilter(card.key, true)}
           />
-          <KpiCard
-            label="My Pending Tasks"
-            value={roleMetrics.myPendingTasks ?? 0}
-            icon={<FaClock />}
-            accentBg="#fef3c7"
-            accentColor="#d97706"
-            sub="Awaiting acceptance"
-            active={statusFilter === 'PENDING_APPROVAL'}
-            onClick={() => toggleStatusFilter('PENDING_APPROVAL')}
-          />
-          <KpiCard
-            label="My In Progress Tasks"
-            value={roleMetrics.myInProgressTasks ?? 0}
-            icon={<FaSpinner />}
-            accentBg="#dbeafe"
-            accentColor="#2563eb"
-            sub="Active work"
-            active={statusFilter === 'IN_PROGRESS'}
-            onClick={() => toggleStatusFilter('IN_PROGRESS')}
-          />
-          <KpiCard
-            label="My Completed Tasks"
-            value={roleMetrics.myCompletedTasks ?? 0}
-            icon={<FaCheckCircle />}
-            accentBg="#dcfce7"
-            accentColor="#16a34a"
-            sub={`${roleMetrics.completionRate ?? 0}% complete`}
-            active={statusFilter === 'COMPLETED'}
-            onClick={() => toggleStatusFilter('COMPLETED')}
-          />
-          <KpiCard
-            label="My Overdue Tasks"
-            value={roleMetrics.myOverdueTasks ?? 0}
-            icon={<FaExclamationTriangle />}
-            accentBg="#fee2e2"
-            accentColor="#dc2626"
-            sub="Past due date"
-            active={statusFilter === 'OVERDUE'}
-            onClick={() => toggleStatusFilter('OVERDUE')}
-          />
-        </div>
-      ) : isManager ? (
-        <div className="tm-kpi-grid tm-kpi-grid--compact tm-kpi-grid--5">
-          <KpiCard
-            label="My Assigned Tasks"
-            value={roleMetrics.myAssignedTasks ?? 0}
-            icon={<FaTasks />}
-            accentBg="#eef2ff"
-            accentColor="#4f46e5"
-            sub="Assigned by Admin"
-            active={statusFilter === 'MY_ASSIGNED'}
-            onClick={() => toggleStatusFilter('MY_ASSIGNED')}
-          />
-          <KpiCard
-            label="My Team Subtasks"
-            value={roleMetrics.myTeamSubtasks ?? 0}
-            icon={<FaSitemap />}
-            accentBg="#dbeafe"
-            accentColor="#2563eb"
-            sub="Team execution"
-            active={statusFilter === 'TEAM_SUBTASKS'}
-            onClick={() => toggleStatusFilter('TEAM_SUBTASKS')}
-          />
-          <KpiCard
-            label="Completed Tasks"
-            value={roleMetrics.completedTasks ?? 0}
-            icon={<FaCheckCircle />}
-            accentBg="#dcfce7"
-            accentColor="#16a34a"
-            sub={`${roleMetrics.completionRate ?? 0}% team completion`}
-            active={statusFilter === 'COMPLETED'}
-            onClick={() => toggleStatusFilter('COMPLETED')}
-          />
-          <KpiCard
-            label="Pending Reviews"
-            value={roleMetrics.pendingReviews ?? 0}
-            icon={<FaClipboardCheck />}
-            accentBg="#ffedd5"
-            accentColor="#ea580c"
-            sub={`${roleMetrics.pendingTaskReviews ?? 0} task · ${roleMetrics.reviewableSubmissions ?? 0} daily`}
-            active={statusFilter === 'PENDING_REVIEWS'}
-            onClick={() => toggleStatusFilter('PENDING_REVIEWS')}
-          />
-          <KpiCard
-            label="Overdue Tasks"
-            value={roleMetrics.overdueTasks ?? 0}
-            icon={<FaExclamationTriangle />}
-            accentBg="#fee2e2"
-            accentColor="#dc2626"
-            sub="Needs attention"
-            active={statusFilter === 'OVERDUE'}
-            onClick={() => toggleStatusFilter('OVERDUE')}
-          />
-        </div>
-      ) : (
-        <div className="tm-kpi-grid tm-kpi-grid--compact tm-kpi-grid--6">
-          <KpiCard
-            label="Total Tasks"
-            value={roleMetrics.totalTasks ?? kpis.total}
-            icon={<FaTasks />}
-            accentBg="#eef2ff"
-            accentColor="#4f46e5"
-            sub="All authorized"
-            active={statusFilter === 'ALL'}
-            onClick={() => toggleStatusFilter('ALL')}
-          />
-          <KpiCard
-            label="Pending Tasks"
-            value={roleMetrics.pendingTasks ?? kpis.pending}
-            icon={<FaClock />}
-            accentBg="#fef3c7"
-            accentColor="#d97706"
-            sub="Awaiting acceptance"
-            active={statusFilter === 'PENDING_APPROVAL'}
-            onClick={() => toggleStatusFilter('PENDING_APPROVAL')}
-          />
-          <KpiCard
-            label="In Progress"
-            value={roleMetrics.inProgressTasks ?? kpis.active}
-            icon={<FaSpinner />}
-            accentBg="#dbeafe"
-            accentColor="#2563eb"
-            sub="Active execution"
-            active={statusFilter === 'IN_PROGRESS'}
-            onClick={() => toggleStatusFilter('IN_PROGRESS')}
-          />
-          <KpiCard
-            label="Completed Tasks"
-            value={roleMetrics.completedTasks ?? kpis.completed}
-            icon={<FaCheckCircle />}
-            accentBg="#dcfce7"
-            accentColor="#16a34a"
-            sub={`${roleMetrics.completionRate ?? kpis.completionRate}% done`}
-            active={statusFilter === 'COMPLETED'}
-            onClick={() => toggleStatusFilter('COMPLETED')}
-          />
-          <KpiCard
-            label="Overdue Tasks"
-            value={roleMetrics.overdueTasks ?? kpis.overdue}
-            icon={<FaExclamationTriangle />}
-            accentBg="#fee2e2"
-            accentColor="#dc2626"
-            sub="Past due date"
-            active={statusFilter === 'OVERDUE'}
-            onClick={() => toggleStatusFilter('OVERDUE')}
-          />
-          <KpiCard
-            label="Pending Reviews"
-            value={roleMetrics.pendingReviews ?? kpis.pendingReviews}
-            icon={<FaClipboardCheck />}
-            accentBg="#ffedd5"
-            accentColor="#ea580c"
-            sub={`${roleMetrics.pendingTaskReviews ?? kpis.inReview} task · ${roleMetrics.pendingSubmissions ?? 0} daily`}
-            active={statusFilter === 'PENDING_REVIEWS'}
-            onClick={() => toggleStatusFilter('PENDING_REVIEWS')}
-          />
-        </div>
-      )}
+        ))}
+      </div>
 
-      {/* Laptop-Fit Animated Analytics Row: Interactive Status Donut + Role Performance Comparison */}
+      {/* Collapsible Analytics Row */}
+      {showAnalytics && (
       <div className="tm-charts-grid tm-charts-grid--compact tm-animate-section">
         {/* Status Donut Chart */}
         <div className="tm-chart-card tm-chart-card--compact tm-chart-card--elevated">
@@ -1311,13 +1269,14 @@ export default function TaskDashboard({ user }) {
         </div>
         )}
       </div>
+      )}
 
       {/* Paginated Tasks Overview Table */}
-      <div className="tm-card tm-animate-section tm-animate-section--delay">
+      <div className="tm-card tm-animate-section tm-animate-section--delay" ref={taskTableRef}>
         <div className="tm-card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <h3 className="tm-card-title">
-              {statusFilter === 'ALL' ? 'Recent Tasks' : 'Filtered Tasks'}
+              {statusFilter === 'ALL' ? 'Tasks' : `${summaryCards.find(c => c.key === statusFilter)?.label || 'Filtered Tasks'}`}
             </h3>
             <span className="tm-count-badge">
               {tableTasks.length}
@@ -1327,18 +1286,17 @@ export default function TaskDashboard({ user }) {
               className="tm-link-chip"
               onClick={() => navigate('/TaskList', {
                 state: {
-                  status: statusFilter === 'MY_ASSIGNED' || statusFilter === 'TEAM_SUBTASKS' || statusFilter === 'PENDING_REVIEWS'
+                  status: ['SUBTASKS', 'DAILY_SUBMISSIONS', 'PENDING_REVIEWS'].includes(statusFilter)
                     ? 'ALL'
                     : statusFilter,
-                  onlySubtasks: statusFilter === 'TEAM_SUBTASKS',
-                  scope: statusFilter === 'MY_ASSIGNED' ? 'mine' : undefined,
+                  onlySubtasks: statusFilter === 'SUBTASKS',
                   priority: priorityFilter,
                   branch: selectedBranch,
                   department: selectedDept,
                 },
               })}
             >
-              Open in Task List <FaArrowRight size={9} />
+              Open Directory <FaArrowRight size={9} />
             </button>
           </div>
 
@@ -1348,16 +1306,43 @@ export default function TaskDashboard({ user }) {
               <input
                 type="text"
                 className="tm-input"
-                placeholder="Search ID, title, assignee..."
+                placeholder="Search tasks..."
                 value={searchTerm}
                 onChange={e => { setSearchTerm(e.target.value); setCurrentPage(1); }}
               />
             </div>
 
+            {!isEmployee && employeeFilterOptions.length > 0 && (
+              <select
+                className="tm-select tm-select--compact"
+                value={assigneeFilter}
+                onChange={e => { setAssigneeFilter(e.target.value); setCurrentPage(1); }}
+                aria-label="Filter by employee"
+              >
+                <option value="ALL">All Employees</option>
+                {employeeFilterOptions.map(empName => (
+                  <option key={empName} value={empName}>{empName}</option>
+                ))}
+              </select>
+            )}
+
+            <select
+              className="tm-select tm-select--compact"
+              value={priorityFilter}
+              onChange={e => { setPriorityFilter(e.target.value); setCurrentPage(1); }}
+              aria-label="Filter by priority"
+            >
+              <option value="ALL">All Priorities</option>
+              {['Critical', 'High', 'Medium', 'Low'].map(p => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+
             <select
               className="tm-select tm-select--compact"
               value={statusFilter}
               onChange={e => { setStatusFilter(e.target.value); setCurrentPage(1); }}
+              aria-label="Filter by status"
             >
               <option value="ALL">All Statuses</option>
               <option value="PENDING_APPROVAL">Pending Approval</option>
@@ -1366,18 +1351,20 @@ export default function TaskDashboard({ user }) {
               <option value="CHANGE_REQUESTED">Change Requested</option>
               <option value="COMPLETED">Completed</option>
               <option value="OVERDUE">Overdue Only</option>
+              <option value="SUBTASKS">Subtasks</option>
+              <option value="DAILY_SUBMISSIONS">Daily Submissions</option>
+              <option value="PENDING_REVIEWS">Pending Reviews</option>
             </select>
 
-            <select
-              className="tm-select tm-select--compact"
-              value={priorityFilter}
-              onChange={e => { setPriorityFilter(e.target.value); setCurrentPage(1); }}
-            >
-              <option value="ALL">All Priorities</option>
-              {['Critical', 'High', 'Medium', 'Low'].map(p => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
+            <input
+              type="date"
+              className="tm-input"
+              style={{ height: 30, fontSize: 12, padding: '0 8px' }}
+              value={dueDateFilter}
+              onChange={e => { setDueDateFilter(e.target.value); setCurrentPage(1); }}
+              title="Filter tasks due on or before date"
+              aria-label="Filter by due date"
+            />
 
             {hasTableFilters && (
               <button
@@ -1386,6 +1373,8 @@ export default function TaskDashboard({ user }) {
                 onClick={() => {
                   setStatusFilter('ALL');
                   setPriorityFilter('ALL');
+                  setAssigneeFilter('ALL');
+                  setDueDateFilter('');
                   setSearchTerm('');
                   setCurrentPage(1);
                 }}
@@ -1401,32 +1390,36 @@ export default function TaskDashboard({ user }) {
             <table className="tm-table tm-table--medium">
               <thead>
                 <tr>
-                  {['ID', 'Title', 'Branch / Dept', 'Assignee', 'Priority', 'Status', 'Due Date', 'Progress', ''].map(h => (
-                    <th key={h}>
-                      {h}
-                    </th>
-                  ))}
+                  <th>Task Name</th>
+                  <th>Assigned To</th>
+                  <th>Priority</th>
+                  <th>Due Date</th>
+                  <th>Progress</th>
+                  <th>Status</th>
+                  <th style={{ textAlign: 'center' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {paginatedTasks.map(t => {
                   const overdueFlag = isTaskOverdue(t);
                   const pct = t.progress || 0;
+                  const subCount = Array.isArray(t.subtasks) ? t.subtasks.length : 0;
                   return (
-                    <tr key={t.id} className="tm-tr-clickable" onClick={() => navigate('/TaskDetail', { state: { taskId: t.id } })}>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        <span className="tm-id-badge">
-                          T-{String(t.id).padStart(3, '0')}
-                        </span>
-                      </td>
+                    <tr key={t.id} className="tm-tr-clickable" onClick={() => setDrawerTaskId(t.id)}>
                       <td>
-                        <div className="tm-cell-title">
-                          {t.title}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span className="tm-id-badge">T-{String(t.id).padStart(3, '0')}</span>
+                          <span className="tm-cell-title">{t.title}</span>
                         </div>
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        <div style={{ fontWeight: 600 }}>{resolveBranchName(t)}</div>
-                        <div className="tm-cell-sub">{resolveDeptName(t)}</div>
+                        <div className="tm-cell-sub" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
+                          <span>{resolveBranchName(t)} · {resolveDeptName(t)}</span>
+                          {subCount > 0 && <span>· {subCount} subtask{subCount > 1 ? 's' : ''}</span>}
+                          {t.hasApprovedLeaveOverlap && (
+                            <span style={{ color: '#b45309', fontWeight: 600 }}>
+                              · {t.approvedLeaveOverlapSummary || 'Leave Overlap'}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td style={{ color: 'var(--tm-text-secondary)', whiteSpace: 'nowrap' }}>
                         <div className="tm-emp-cell">
@@ -1438,9 +1431,6 @@ export default function TaskDashboard({ user }) {
                       </td>
                       <td>
                         <PriorityBadge priority={t.priority} />
-                      </td>
-                      <td>
-                        <StatusBadge status={t.status} />
                       </td>
                       <td>
                         <span className={`tm-cell-date ${overdueFlag ? 'tm-cell-date--overdue' : ''}`}>
@@ -1456,12 +1446,15 @@ export default function TaskDashboard({ user }) {
                           <span className="tm-progress-pct">{pct}%</span>
                         </div>
                       </td>
+                      <td>
+                        <StatusBadge status={t.status} />
+                      </td>
                       <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
                           <button
                             type="button"
                             className="tm-icon-action tm-icon-action--primary"
-                            onClick={e => { e.stopPropagation(); navigate('/TaskDetail', { state: { taskId: t.id } }); }}
+                            onClick={e => { e.stopPropagation(); setDrawerTaskId(t.id); }}
                             title="View task details"
                           >
                             <FaEye size={12} />
@@ -1501,7 +1494,7 @@ export default function TaskDashboard({ user }) {
                 value={pageSize}
                 onChange={e => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
               >
-                <option value={6}>6 / page</option>
+                <option value={5}>5 / page</option>
                 <option value={10}>10 / page</option>
                 <option value={20}>20 / page</option>
                 <option value={50}>50 / page</option>
@@ -1535,6 +1528,19 @@ export default function TaskDashboard({ user }) {
           </div>
         )}
       </div>
+
+      {drawerTaskId && (
+        <TaskDetailDrawer
+          taskId={drawerTaskId}
+          user={currentUser}
+          onClose={() => setDrawerTaskId(null)}
+          onOpenFullPage={(id) => {
+            setDrawerTaskId(null);
+            navigate('/TaskDetail', { state: { taskId: id } });
+          }}
+          onTaskUpdated={loadDashboardData}
+        />
+      )}
     </div>
   );
 }

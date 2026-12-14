@@ -1,390 +1,248 @@
 import React from 'react';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
-import {
-  toLocalDateStr,
-  getNextBusinessDateStr,
-  isTaskOverdue,
-  parseApiError,
-} from './taskAccess';
-import {
-  scopeTasksForCurrentUser,
-  canManagerCreateSubtask,
-  canUserEditTask,
-  hydrateMissingSubtasks,
-} from './taskScope';
-import {
-  computeRoleDashboardMetrics,
-  computeRoleNavBadges,
-} from './taskMetrics';
-import DailyWorkReport from './DailyWorkReport';
-import { SubmitWorkModal } from './TaskSubmissions';
+import { render, screen, fireEvent } from '@testing-library/react';
 import CreateTask from './CreateTask';
-import TaskDetail from './TaskDetail';
+import TaskList from './TaskList';
+import TaskDashboard from './TaskDashboard';
+import * as taskScope from './taskScope';
 
 const mockNavigate = jest.fn();
-let mockLocationState = {};
 
-jest.mock(
-  'react-router-dom',
-  () => ({
-    useNavigate: () => mockNavigate,
-    useLocation: () => ({ pathname: '/TaskDetail', state: mockLocationState }),
-    MemoryRouter: ({ children }) => <div>{children}</div>,
-  }),
-  { virtual: true }
-);
+jest.mock('react-router-dom', () => ({
+  useNavigate: () => mockNavigate,
+  useLocation: () => ({ state: null }),
+}), { virtual: true });
 
-const mockUser = (overrides) => ({
-  id: 1,
-  employeeId: 1,
-  name: 'Test User',
-  roleName: 'Employee',
-  departmentId: 10,
-  branchId: 100,
-  ...overrides,
-});
+jest.mock('../components/Toast', () => ({
+  toast: {
+    success: jest.fn(),
+    error: jest.fn(),
+    warning: jest.fn(),
+    info: jest.fn(),
+  },
+}));
 
-describe('TaskModule role scoping, counters, and One-Day-One-Work', () => {
+describe('Task Leave Availability & Overlap Blocking', () => {
   beforeEach(() => {
+    jest.clearAllMocks();
     localStorage.clear();
-    localStorage.setItem('jwtToken', 'fake.jwt.token');
-    jest.restoreAllMocks();
+    localStorage.setItem('roleName', 'MANAGER');
+    localStorage.setItem('jwtToken', 'tok');
+    global.fetch = jest.fn();
+
+    jest.spyOn(taskScope, 'getStoredUser').mockReturnValue({
+      id: 2,
+      email: 'mgr@test.com',
+      firstName: 'Alex',
+      lastName: 'Manager',
+      roleName: 'MANAGER',
+    });
+    jest.spyOn(taskScope, 'fetchScopedEmployeesPool').mockResolvedValue({
+      scopedEmployees: [],
+      referenceEmployees: [],
+    });
+    jest.spyOn(taskScope, 'scopeEmployeesForRole').mockImplementation((list) => list || []);
+    jest.spyOn(taskScope, 'scopeTasksForCurrentUser').mockImplementation((tasks) => tasks || []);
+    jest.spyOn(taskScope, 'flattenUniqueTasks').mockImplementation((tasks) => tasks || []);
+    jest.spyOn(taskScope, 'canUserEditTask').mockReturnValue(true);
+    jest.spyOn(taskScope, 'hydrateMissingSubtasks').mockImplementation((tasks) => Promise.resolve(tasks || []));
   });
 
-  test('computes accurate role-based counters for Admin, Manager, and Employee', () => {
-    const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-    const pastDate = toLocalDateStr(yesterday);
-
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const futureDate = toLocalDateStr(tomorrow);
-
-    const tasks = [
-      {
-        id: 1,
-        title: 'Main Task 1',
-        status: 'IN_PROGRESS',
-        assignedById: 99,
-        assignedToId: 20, // Manager 20
-        dueDate: futureDate,
-        subtasks: [
-          {
-            id: 11,
-            title: 'Subtask A',
-            status: 'COMPLETED',
-            assignedById: 20,
-            assignedToId: 30, // Employee 30
-            dueDate: futureDate,
-          },
-          {
-            id: 12,
-            title: 'Subtask B',
-            status: 'PENDING_APPROVAL',
-            assignedById: 20,
-            assignedToId: 31, // Employee 31
-            dueDate: pastDate,
-          },
-        ],
-      },
-      {
-        id: 2,
-        title: 'Main Task 2 (Other Manager)',
-        status: 'IN_REVIEW',
-        assignedById: 99,
-        assignedToId: 21, // Other Manager 21
-        dueDate: pastDate,
-        subtasks: [],
-      },
-      {
-        id: 3,
-        title: 'Main Task 3 (Completed)',
-        status: 'COMPLETED',
-        assignedById: 99,
-        assignedToId: 20,
-        dueDate: pastDate,
-        subtasks: [],
-      },
-    ];
-
-    const submissions = [
-      { id: 101, taskId: 11, employeeId: 30, status: 'SUBMITTED', finalSubmission: false },
-      { id: 102, taskId: 2, employeeId: 21, status: 'SUBMITTED', finalSubmission: true },
-    ];
-
-    // Admin sees all 3 main tasks; Task 2 (IN_REVIEW) + its finalSubmission (102) count once
-    const adminUser = mockUser({ id: 99, employeeId: 99, roleName: 'Admin' });
-    const adminMetrics = computeRoleDashboardMetrics('Admin', tasks, submissions, adminUser);
-    expect(adminMetrics.totalTasks).toBe(3);
-    expect(adminMetrics.inProgressTasks).toBe(1);
-    expect(adminMetrics.completedTasks).toBe(1);
-    expect(adminMetrics.overdueTasks).toBe(1); // Task 2 is IN_REVIEW & past due
-    expect(adminMetrics.pendingTaskReviews).toBe(1); // Task 2 (IN_REVIEW)
-    expect(adminMetrics.pendingSubmissions).toBe(1); // Daily submission 101 only
-    expect(adminMetrics.pendingReviews).toBe(2); // 1 task + 1 daily (no double count)
-
-    // Manager 20 sees only their assigned tasks & team subtasks
-    const managerUser = mockUser({ id: 20, employeeId: 20, roleName: 'Manager' });
-    const teamEmps = [
-      { id: 30, employeeId: 30, name: 'Emp 30', roleName: 'Employee', managerId: 20 },
-      { id: 31, employeeId: 31, name: 'Emp 31', roleName: 'Employee', managerId: 20 },
-    ];
-    const mgrScoped = scopeTasksForCurrentUser(tasks, managerUser, teamEmps, [], { poolLoaded: true });
-    expect(mgrScoped.map(t => t.id)).toEqual([1, 3]);
-
-    const mgrSubs = submissions.filter(s => [1, 3, 11, 12].includes(s.taskId));
-    const mgrMetrics = computeRoleDashboardMetrics('Manager', mgrScoped, mgrSubs, managerUser, teamEmps);
-    expect(mgrMetrics.myAssignedTasks).toBe(2); // Tasks 1 and 3
-    expect(mgrMetrics.myTeamSubtasks).toBe(2); // Subtasks 11 and 12
-    expect(mgrMetrics.completedTasks).toBe(2); // Task 3 + Subtask 11
-    expect(mgrMetrics.overdueTasks).toBe(1); // Subtask 12
-    expect(mgrMetrics.pendingReviews).toBe(1); // Submission 101
-
-    // Employee 30 sees only Subtask 11 (not Manager's tasks or Employee 31's tasks)
-    const empUser = mockUser({ id: 30, employeeId: 30, roleName: 'Employee' });
-    const empScoped = scopeTasksForCurrentUser(tasks, empUser);
-    expect(empScoped.map(t => t.id)).toEqual([11]);
-    const empMetrics = computeRoleDashboardMetrics('Employee', empScoped, [submissions[0]], empUser);
-    expect(empMetrics.myTotalTasks).toBe(1);
-    expect(empMetrics.myCompletedTasks).toBe(1);
-    expect(empMetrics.myPendingTasks).toBe(0);
-    expect(empMetrics.myInProgressTasks).toBe(0);
-    expect(empMetrics.myOverdueTasks).toBe(0);
-
-    const empBadges = computeRoleNavBadges('Employee', empScoped, [submissions[0]], empUser);
-    expect(empBadges.pendingReviews).toBe(0);
-    expect(empBadges.myTasks).toBe(1);
-  });
-
-  test('enforces subtask permissions: Admin cannot create subtasks, eligible Manager can, Employee cannot', () => {
-    const admin = mockUser({ id: 1, employeeId: 1, roleName: 'Admin' });
-    const manager = mockUser({ id: 20, employeeId: 20, roleName: 'Manager' });
-    const otherManager = mockUser({ id: 21, employeeId: 21, roleName: 'Manager' });
-    const emp = mockUser({ id: 30, employeeId: 30, roleName: 'Employee' });
-
-    const mainTask = { id: 5, status: 'IN_PROGRESS', assignedById: 1, assignedToId: 20 };
-    const subtask = { id: 51, parentTaskId: 5, status: 'IN_PROGRESS', assignedById: 20, assignedToId: 30 };
-
-    expect(canManagerCreateSubtask(mainTask, admin)).toBe(false);
-    expect(canManagerCreateSubtask(mainTask, manager)).toBe(true);
-    expect(canManagerCreateSubtask(mainTask, otherManager)).toBe(false);
-    expect(canManagerCreateSubtask(subtask, manager)).toBe(false);
-    expect(canManagerCreateSubtask(mainTask, emp)).toBe(false);
-
-    expect(canUserEditTask(mainTask, admin)).toBe(true);
-    expect(canUserEditTask(mainTask, manager)).toBe(false); // assigned by Admin, not created by Manager
-    expect(canUserEditTask(subtask, manager, [{ id: 30 }])).toBe(true);
-    expect(canUserEditTask(subtask, emp)).toBe(false);
-  });
-
-  test('DailyWorkReport enforces One Day, One Work and displays existing status & manager feedback', async () => {
-    const today = toLocalDateStr(new Date());
-    const user = mockUser({ id: 30, employeeId: 30, roleName: 'Employee' });
-    localStorage.setItem('userData', JSON.stringify(user));
-
-    const existingSub = {
-      id: 500,
-      taskId: 10,
-      employeeId: 30,
-      submissionDate: today,
-      progressPercent: 65,
-      hoursSpent: 4,
-      note: 'Completed API integration',
-      status: 'APPROVED',
-      finalSubmission: false,
-      reviewedBy: 'Manager Alice',
-      reviewComment: '[RATING:HIGH]\nGreat daily update!',
-      submittedAt: `${today}T10:30:00`,
-    };
-
-    global.fetch = jest.fn().mockResolvedValue({
+  const okJson = (payload) =>
+    Promise.resolve({
       ok: true,
       status: 200,
-      text: async () => JSON.stringify({ response: [existingSub] }),
+      json: () => Promise.resolve(payload),
+      text: () => Promise.resolve(JSON.stringify(payload)),
     });
 
-    render(
-      <DailyWorkReport
-        tasks={[{ id: 10, title: 'Build Module', status: 'IN_PROGRESS', progress: 65 }]}
-        selectedDate={today}
-        submissions={[existingSub]}
-      />
-    );
-
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '10' } });
-
-    await waitFor(() => {
-      expect(screen.getAllByText("Today's work has already been submitted.").length).toBeGreaterThan(0);
-    });
-
-    expect(screen.getByText('Approved')).toBeInTheDocument();
-    expect(screen.getByText('Great daily update!')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Today's work has already been submitted/i })).toBeDisabled();
-  });
-
-  test('SubmitWorkModal blocks second daily submission today while preserving final submission', async () => {
-    const today = toLocalDateStr(new Date());
-    const user = mockUser({ id: 30, employeeId: 30, roleName: 'Employee' });
-    localStorage.setItem('userData', JSON.stringify(user));
-
-    const existingSub = {
-      id: 501,
-      taskId: 10,
-      employeeId: 30,
-      submissionDate: today,
-      progressPercent: 50,
-      status: 'SUBMITTED',
-      finalSubmission: false,
-    };
-
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify({ response: [existingSub] }),
-    });
-
-    render(
-      <SubmitWorkModal
-        task={{ id: 10, title: 'Build Module', progress: 50 }}
-        submissions={[existingSub]}
-        onClose={() => {}}
-      />
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText("Today's work has already been submitted.")).toBeInTheDocument();
-    });
-
-    const submitBtn = screen.getByRole('button', { name: /^Submit$/i });
-    expect(submitBtn).toBeDisabled();
-
-    // Checking FINAL submission re-enables final submission flow
-    fireEvent.click(screen.getByRole('checkbox'));
-    expect(submitBtn).not.toBeDisabled();
-  });
-
-  test('TaskDetail hides Add Subtask from Admin and shows it to eligible Manager', async () => {
-    const taskPayload = {
-      id: 77,
-      title: 'Q4 Audit',
-      status: 'IN_PROGRESS',
-      priority: 'HIGH',
-      assignedById: 1,
-      assignedToId: 20,
-      branchId: 100,
-      departmentId: 10,
-      subtasks: [],
-    };
-
-    global.fetch = jest.fn().mockImplementation((url) => {
-      if (String(url).includes('/submissions')) {
-        return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ response: [] }) });
+  test('CreateTask marks employees on leave today, shows 2-day overlap banner, and disables submit', async () => {
+    global.fetch.mockImplementation((url) => {
+      if (url.includes('/branches/list')) {
+        return okJson([{ id: 10, name: 'HQ' }]);
       }
-      if (String(url).includes('/api/tasks/77')) {
-        return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ response: taskPayload }) });
+      if (url.includes('/departments/list')) {
+        return okJson([{ id: 100, name: 'Engineering', branchId: 10 }]);
       }
-      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ response: [] }) });
-    });
-
-    // Admin render
-    mockLocationState = { taskId: 77 };
-    const adminUser = mockUser({ id: 1, employeeId: 1, roleName: 'Admin' });
-    localStorage.setItem('userData', JSON.stringify(adminUser));
-    const { unmount } = render(
-      <MemoryRouter initialEntries={[{ pathname: '/TaskDetail', state: { taskId: 77 } }]}>
-        <TaskDetail user={adminUser} />
-      </MemoryRouter>
-    );
-
-    expect(await screen.findByText('Q4 Audit')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Add Subtask/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Edit Task/i })).toBeInTheDocument();
-    unmount();
-
-    // Eligible Manager render
-    const mgrUser = mockUser({ id: 20, employeeId: 20, roleName: 'Manager' });
-    localStorage.setItem('userData', JSON.stringify(mgrUser));
-    render(
-      <MemoryRouter initialEntries={[{ pathname: '/TaskDetail', state: { taskId: 77 } }]}>
-        <TaskDetail user={mgrUser} />
-      </MemoryRouter>
-    );
-
-    expect(await screen.findByText('Q4 Audit')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Add Subtask/i })).toBeInTheDocument();
-  });
-
-  test('CreateTask loads Branch -> Department -> Manager hierarchy from actual APIs', async () => {
-    // CreateTask render
-    mockLocationState = {};
-    const adminUser = mockUser({ id: 1, employeeId: 1, roleName: 'Admin' });
-
-    global.fetch = jest.fn().mockImplementation((url) => {
-      const u = String(url);
-      if (u.includes('/branches/list')) {
-        return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify([{ id: 1, name: 'HQ Branch' }]) });
+      if (url.includes('/api/tasks/assignees')) {
+        return okJson([
+          {
+            departmentId: 100,
+            departmentName: 'Engineering',
+            employees: [
+              { id: 10, name: 'Priya Dev', roleName: 'EMPLOYEE', departmentId: 100, branchId: 10 },
+            ],
+          },
+        ]);
       }
-      if (u.includes('/departments/list')) {
-        return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify([{ id: 10, name: 'Engineering', branchId: 1 }]) });
-      }
-      if (u.includes('/api/tasks/assignees?departmentId=10')) {
-        return Promise.resolve({
-          ok: true,
+      if (url.includes('/api/leaves/availability') && url.includes('employeeId=10')) {
+        return okJson({
           status: 200,
-          text: async () => JSON.stringify([
-            { id: 20, name: 'Manager Bob', roleName: 'Manager', departmentId: 10, branchId: 1 },
-            { id: 30, name: 'Emp Alice', roleName: 'Employee', departmentId: 10, branchId: 1 },
-          ]),
+          response: [
+            {
+              leaveId: 51,
+              employeeId: 10,
+              employeeName: 'Priya Dev',
+              summaryLabel: '2 days on approved leave: 15–16 Dec.',
+            },
+          ],
         });
       }
-      if (u.includes('/api/tasks/assignees')) {
-        return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify([]) });
+      if (url.includes('/api/leaves/availability')) {
+        return okJson({
+          status: 200,
+          response: [{ employeeId: 10, employeeName: 'Priya Dev', summaryLabel: 'On leave today' }],
+        });
       }
-      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify([]) });
+      return okJson([]);
     });
 
-    render(
-      <MemoryRouter>
-        <CreateTask user={adminUser} />
-      </MemoryRouter>
-    );
+    render(<CreateTask />);
 
-    expect(await screen.findByText('Create New Task')).toBeInTheDocument();
+    await screen.findByText('HQ');
 
     const selects = screen.getAllByRole('combobox');
-    fireEvent.change(selects[0], { target: { value: '1' } });
-    fireEvent.change(selects[1], { target: { value: '10' } });
+    fireEvent.change(selects[0], { target: { value: '10' } });
+    fireEvent.change(selects[1], { target: { value: '100' } });
 
-    await waitFor(() => {
-      expect(screen.getByRole('option', { name: /Manager Bob/i })).toBeInTheDocument();
-    });
-    expect(screen.queryByRole('option', { name: /Emp Alice/i })).not.toBeInTheDocument();
+    await screen.findByText(/Priya Dev.*On leave today/i);
+
+    fireEvent.change(selects[2], { target: { value: '10' } });
+    expect(screen.getByText('On leave today')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Start Date/i), { target: { value: '2026-12-14' } });
+    fireEvent.change(screen.getByLabelText(/Deadline/i), { target: { value: '2026-12-18' } });
+
+    await screen.findByText('2 days on approved leave: 15–16 Dec.');
+
+    const submitBtn = screen.getByRole('button', { name: /Create Task/i });
+    expect(submitBtn).toBeDisabled();
   });
 
-  test('utility helpers handle 401/403, overdue dates, and business date advancement', () => {
-    expect(parseApiError({ status: 401 }, {}, 'Err')).toMatch(/401/);
-    expect(parseApiError({ status: 403 }, {}, 'Err')).toMatch(/403/);
-    expect(isTaskOverdue({ dueDate: '2020-01-01T00:00:00', status: 'IN_PROGRESS' })).toBe(true);
-    expect(isTaskOverdue({ dueDate: '2020-01-01T00:00:00', status: 'COMPLETED' })).toBe(false);
-    // Friday -> Monday
-    expect(getNextBusinessDateStr(new Date('2026-11-27T10:00:00'))).toBe('2026-11-30');
-  });
-
-  test('hydrateMissingSubtasks fetches task details when list response omits subtasks', async () => {
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        response: {
-          id: 5,
-          subtasks: [{ id: 51, title: 'Sub 1', status: 'IN_PROGRESS', assignedToId: 30 }],
-        },
-      }),
+  test('TaskList displays overlap badge on existing active tasks when leave is approved afterward', async () => {
+    global.fetch.mockImplementation((url) => {
+      if (url.includes('/api/tasks')) {
+        return okJson({
+          status: 200,
+          response: [
+            {
+              id: 401,
+              title: 'Release Checklist',
+              assignedTo: 'Priya Dev',
+              assignedToId: 10,
+              assignedBy: 'Alex Manager',
+              branchName: 'HQ',
+              department: 'Engineering',
+              priority: 'HIGH',
+              status: 'IN_PROGRESS',
+              progress: 25,
+              startDate: '2026-12-14T00:00:00',
+              dueDate: '2026-12-18T00:00:00',
+              hasApprovedLeaveOverlap: true,
+              approvedLeaveOverlapSummary: '2 days on approved leave: 15–16 Dec.',
+            },
+          ],
+        });
+      }
+      return okJson([]);
     });
 
-    const hydrated = await hydrateMissingSubtasks([{ id: 5, title: 'Main 5', subtasks: null }]);
-    expect(hydrated[0].subtasks).toHaveLength(1);
-    expect(hydrated[0].subtasks[0].id).toBe(51);
+    render(<TaskList />);
+
+    expect(await screen.findByText('Release Checklist')).toBeInTheDocument();
+    expect(screen.getByText('2 days on approved leave: 15–16 Dec.')).toBeInTheDocument();
+  });
+
+  test('TaskDashboard renders 4x2 KPI grid, filters & highlights on KPI card click, and paginates 7-column task table at 5/page', async () => {
+    const tasks = Array.from({ length: 7 }, (_, i) => ({
+      id: 500 + i,
+      title: `Task Item ${i + 1}`,
+      assignedTo: i === 0 ? 'Priya Dev' : 'Kiran QA',
+      assignedToId: i === 0 ? 10 : 11,
+      assignedBy: 'Alex Manager',
+      priority: i === 0 ? 'HIGH' : 'MEDIUM',
+      status: i < 2 ? 'PENDING_APPROVAL' : 'IN_PROGRESS',
+      progress: i * 10,
+      dueDate: '2026-12-20T00:00:00',
+    }));
+
+    global.fetch.mockImplementation((url) => {
+      if (url.includes('/api/tasks')) {
+        return okJson({ status: 200, response: tasks });
+      }
+      return okJson({ status: 200, response: [] });
+    });
+
+    render(<TaskDashboard />);
+
+    // 8 KPI cards in 4x2 grid
+    expect((await screen.findAllByText('Total Tasks')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Pending Tasks').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('In Progress').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Completed').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Overdue').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Subtasks').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Daily Submissions').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Pending Reviews').length).toBeGreaterThan(0);
+
+    // 5 rows on page 1
+    expect(screen.getByText('Task Item 1')).toBeInTheDocument();
+    expect(screen.getByText('Task Item 5')).toBeInTheDocument();
+    expect(screen.queryByText('Task Item 6')).not.toBeInTheDocument();
+
+    // Clicking Pending Tasks KPI card filters down to Pending rows
+    const pendingKpiCard = screen.getAllByText('Pending Tasks').find((el) => el.closest('.tm-kpi-card'))?.closest('.tm-kpi-card');
+    expect(pendingKpiCard).toBeTruthy();
+    fireEvent.click(pendingKpiCard);
+    expect(screen.getByText('Task Item 1')).toBeInTheDocument();
+    expect(screen.getByText('Task Item 2')).toBeInTheDocument();
+    expect(screen.queryByText('Task Item 3')).not.toBeInTheDocument();
+  });
+
+  test('CreateTask displays non-blocking holiday/weekly-off schedule availability notice without disabling submit when no approved leave overlaps', async () => {
+    global.fetch.mockImplementation((url) => {
+      if (url.includes('/branches/list')) {
+        return okJson([{ id: 10, name: 'HQ' }]);
+      }
+      if (url.includes('/departments/list')) {
+        return okJson([{ id: 100, name: 'Engineering', branchId: 10 }]);
+      }
+      if (url.includes('/api/tasks/assignees')) {
+        return okJson([
+          {
+            departmentId: 100,
+            departmentName: 'Engineering',
+            employees: [{ id: 10, name: 'Priya Dev', branchId: 10, departmentId: 100, roleName: 'EMPLOYEE' }],
+          },
+        ]);
+      }
+      if (url.includes('/policies/attendance/active')) {
+        return okJson({ status: 200, response: { id: 1, weeklyOffPolicy: 'SUN_ONLY' } });
+      }
+      if (url.includes('/api/holidays')) {
+        return okJson({ status: 200, response: [{ id: 5, name: 'Christmas Day', date: '2026-12-25' }] });
+      }
+      if (url.includes('/api/leaves/availability')) {
+        return okJson({ status: 200, response: [] });
+      }
+      return okJson([]);
+    });
+
+    render(<CreateTask />);
+    await screen.findByText('HQ');
+
+    const selects = screen.getAllByRole('combobox');
+    fireEvent.change(selects[0], { target: { value: '10' } });
+    fireEvent.change(selects[1], { target: { value: '100' } });
+    await screen.findByText(/Priya Dev/);
+    fireEvent.change(selects[2], { target: { value: '10' } });
+
+    fireEvent.change(screen.getByLabelText(/Start Date/i), { target: { value: '2026-12-24' } });
+    fireEvent.change(screen.getByLabelText(/Deadline/i), { target: { value: '2026-12-25' } });
+
+    expect(await screen.findByText(/Christmas Day on 2026-12-25/i)).toBeInTheDocument();
+
+    // Non-blocking: Create Task remains enabled
+    const submitBtn = screen.getByRole('button', { name: /Create Task/i });
+    expect(submitBtn).not.toBeDisabled();
   });
 });

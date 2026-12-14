@@ -30,6 +30,7 @@ import {
   formatDateYMD,
   getDaysInMonth
 } from '../utils/rosterUtils';
+import { isPolicyWeeklyOffDate, isDateWeeklyOffForEmployee } from '../utils/calendarPolicyUtils';
 
 const monthNames = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -553,12 +554,7 @@ export default function RosterManagement({ user }) {
       const d = new Date(selectedYear, selectedMonth, day);
       const dateStr = formatDateYMD(d);
       const dayOfWeek = d.getDay(); // 0 = Sun, 6 = Sat
-      const isWeekend =
-        effectiveWeeklyOffPolicy === 'SUN_WORKING'
-          ? false
-          : effectiveWeeklyOffPolicy === 'SUN_ONLY'
-          ? dayOfWeek === 0
-          : (dayOfWeek === 0 || dayOfWeek === 6);
+      const isWeekend = isPolicyWeeklyOffDate(dateStr, effectiveWeeklyOffPolicy);
 
       days.push({
         dayNumber: day,
@@ -975,10 +971,16 @@ export default function RosterManagement({ user }) {
 
     const cur = new Date(start);
     while (cur <= end) {
-      const dayOfWeek = cur.getDay();
       const dateStr = formatDateYMD(cur);
       const key = `${employeeId}_${dateStr}`;
-      if (excludeWeekends && (dayOfWeek === 0 || dayOfWeek === 6)) {
+      const isPolicyOff = isDateWeeklyOffForEmployee({
+        dateStr,
+        employeeId,
+        employee: found,
+        activePolicy,
+        shiftSystemSettings,
+      });
+      if (excludeWeekends && isPolicyOff) {
         newRoster[key] = 'WO';
       } else {
         newRoster[key] = shiftCode;
@@ -2774,6 +2776,15 @@ export default function RosterManagement({ user }) {
                 >
                   <option value="SAT_SUN">Both Saturday &amp; Sunday Off</option>
                   <option value="SUN_ONLY">Sunday Only Off (Saturday Working)</option>
+                  <option value="SAT_ONLY">Saturday Only Off</option>
+                  <option value="MON_OFF">Monday Off</option>
+                  <option value="TUE_OFF">Tuesday Off</option>
+                  <option value="WED_OFF">Wednesday Off</option>
+                  <option value="THU_OFF">Thursday Off</option>
+                  <option value="FRI_OFF">Friday Off</option>
+                  <option value="FRI_SAT">Friday &amp; Saturday Off</option>
+                  <option value="ALT_SAT">Sundays + 2nd &amp; 4th Saturdays Off</option>
+                  <option value="ROTATIONAL">Rotational Weekly Off</option>
                   <option value="SUN_WORKING">Sunday Working (Continuous Duty)</option>
                 </select>
               </div>

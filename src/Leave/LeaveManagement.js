@@ -1,267 +1,355 @@
-
-
-
-
-
-
-
-
-import { useState, useEffect, useCallback } from 'react';
-import { FaSearch, FaTimes, FaPlus, FaClock, FaFilter, FaSpinner, FaSave, FaArrowLeft, FaExclamationCircle, FaCheckCircle, FaTimesCircle } from 'react-icons/fa';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  FaSearch,
+  FaTimes,
+  FaPlus,
+  FaClock,
+  FaSpinner,
+  FaSave,
+  FaUndo,
+  FaExclamationCircle,
+  FaCheckCircle,
+  FaTimesCircle,
+  FaDownload,
+  FaCalendarAlt,
+  FaWallet,
+  FaUserTie,
+  FaChevronLeft,
+  FaChevronRight,
+  FaListUl,
+  FaShieldAlt,
+  FaInfoCircle,
+} from 'react-icons/fa';
 import { toast } from '../components/Toast';
 import axios from 'axios';
-import { API_ENDPOINTS, STORAGE_KEYS } from '../config/api.config';
 import LoadingSpinner from '../components/LoadingSpinner';
-const records = (body) => {
-  if (Number(body?.status) >= 400) throw new Error(body.message || 'Request failed');
-  const data = body?.response ?? body?.data ?? body;
-  if (Array.isArray(data)) return data;
-  if (Array.isArray(data?.content)) return data.content;
-  throw new Error('Unexpected API response');
-};
+import {
+  LEAVE_API,
+  getLeaveAuthHeaders,
+  unwrapApiData,
+  extractApiErrorMessage,
+  formatLeaveStatusLabel,
+  getLeaveStatusBadgeStyle,
+  formatDisplayDate,
+  formatLeaveTypeLabel,
+  toDateOnlyString,
+  buildLeaveHistoryCsv,
+} from './leaveApi';
+import {
+  getRosterAssignments,
+  getShiftSystemSettings,
+  ATTENDANCE_CALENDAR_SCOPED_CSS,
+} from '../utils/rosterUtils';
+import {
+  resolveCalendarDayStatus,
+  findMatchingHolidayForEmployee,
+  isDateWeeklyOffForEmployee,
+  CALENDAR_STATUS_META,
+  normalizeYMD,
+  getTodayYMD,
+} from '../utils/calendarPolicyUtils';
+
 const FieldError = ({ msg }) =>
   msg ? (
     <span className="field-err">
       <FaExclamationCircle size={10} /> {msg}
     </span>
   ) : null;
+
+const INITIAL_FORM = {
+  leaveTypeId: '',
+  startDate: '',
+  endDate: '',
+  isHalfDay: false,
+  halfDaySession: 'MORNING',
+  reason: '',
+};
+
+const formatAllocationMethod = (method) => {
+  switch (method) {
+    case 'FULL_ANNUAL':
+      return 'Full Annual';
+    case 'PRORATED_FROM_JOINING':
+      return 'Prorated From Joining Date';
+    case 'MONTHLY_ACCRUAL':
+      return 'Monthly Accrual';
+    case 'MANUAL_GRANT':
+      return 'Manual Grant';
+    default:
+      return method || 'Standard';
+  }
+};
+
 const LeaveManagement = ({ user }) => {
-  // ---------- State ----------
+  const [activeSection, setActiveSection] = useState('workspace'); // 'workspace' | 'calendar'
   const [leaves, setLeaves] = useState([]);
+  const [balanceSummary, setBalanceSummary] = useState(null);
+  const [applicablePolicies, setApplicablePolicies] = useState([]);
+  const [holidays, setHolidays] = useState([]);
+  const [calendarEvents, setCalendarEvents] = useState([]);
+  const [activePolicy, setActivePolicy] = useState(null);
+  const [myAttendance, setMyAttendance] = useState([]);
+  const [calendarMonth, setCalendarMonth] = useState(() => new Date());
+
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState('list');
+  const [downloading, setDownloading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const applyFormRef = useRef(null);
+
+  const [apiError, setApiError] = useState('');
+  const [preview, setPreview] = useState(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+
   const [searchTerm, setSearchTerm] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
   const [page, setPage] = useState(0);
   const [size] = useState(5);
-  const [totalPages, setTotalPages] = useState(0);
-  const [totalElements, setTotalElements] = useState(0);
-  const [stats, setStats] = useState({ total: 0, pending: 0, approved: 0, rejected: 0 });
-  const [currentUser, setCurrentUser] = useState(null);
-  const [loadingUser, setLoadingUser] = useState(true);
-  // Form state
-  const [formData, setFormData] = useState({
-    employeeName: "",
-    leaveTypeId: "",
-    startDate: "",
-    endDate: "",
-    isHalfDay: false,
-    halfDaySession: "MORNING",
-    reason: "",
-  });
-  const [leaveTypes, setLeaveTypes] = useState([]);
-  const [submitting, setSubmitting] = useState(false);
+
+  const [formData, setFormData] = useState(INITIAL_FORM);
   const [errors, setErrors] = useState({});
   const [touched, setTouched] = useState({});
-  const getAuthHeaders = () => {
-    const rawToken = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN) || 
-                     localStorage.getItem('jwtToken') || 
-                     localStorage.getItem('token') || '';
-    const token = rawToken.startsWith('Bearer ') ? rawToken : `Bearer ${rawToken}`;
-    return {
-      Authorization: token,
-      'Content-Type': 'application/json',
-    };
-  };
-  // Fetch current user
-  const fetchCurrentUser = useCallback(async () => {
-    setLoadingUser(true);
-    try {
-      let resolvedName = '';
-      let resolvedEmail = '';
-      let resolvedEmpId = localStorage.getItem(STORAGE_KEYS.EMPLOYEE_ID) || '';
-      try {
-        const response = await axios.get(API_ENDPOINTS.GET_CURRENT, { headers: getAuthHeaders() });
-        const responseData = response.data;
-        if (responseData?.status === 200 && responseData.response) {
-          const userPayload = responseData.response;
-          if (typeof userPayload === 'string') {
-            const nameMatch = userPayload.match(/\(([^)]+)\)/);
-            const emailMatch = userPayload.match(/^[^(]+/);
-            resolvedName = nameMatch ? nameMatch[1] : userPayload;
-            resolvedEmail = emailMatch ? emailMatch[0].trim() : userPayload;
-          } else if (typeof userPayload === 'object') {
-            resolvedName = userPayload.name || userPayload.fullName || userPayload.username || '';
-            resolvedEmail = userPayload.email || '';
-            if (userPayload.id || userPayload.employeeId) {
-              resolvedEmpId = String(userPayload.id || userPayload.employeeId);
-            }
-          }
-        }
-      } catch (apiErr) {
-        console.warn('GET_CURRENT note:', apiErr?.message);
-      }
-      if (!resolvedName) {
-        const storedUser = localStorage.getItem(STORAGE_KEYS.USER_DATA);
-        if (storedUser) {
-          try {
-            const parsedUser = JSON.parse(storedUser);
-            resolvedName = parsedUser?.name || parsedUser?.fullName || parsedUser?.username || '';
-            resolvedEmail = parsedUser?.email || '';
-            if (!resolvedEmpId && (parsedUser?.id || parsedUser?.employeeId)) {
-              resolvedEmpId = String(parsedUser.id || parsedUser.employeeId);
-            }
-          } catch {}
-        }
-      }
-      if (!resolvedName) {
-        resolvedName = localStorage.getItem(STORAGE_KEYS.USERNAME) || 'Employee';
-      }
-      setCurrentUser({ 
-        name: resolvedName, 
-        email: resolvedEmail, 
-        fullName: resolvedName,
-        id: resolvedEmpId,
-        employeeId: resolvedEmpId 
-      });
-      setFormData(prev => ({ ...prev, employeeName: resolvedName }));
-    } catch (error) {
-      console.error('Error fetching current user:', error);
-    } finally {
-      setLoadingUser(false);
-    }
-  }, []);
-  // Fetch leave types
-  const fetchLeaveTypes = useCallback(async () => {
-    try {
-      const { data } = await axios.get(API_ENDPOINTS.LEAVE_TYPES, { headers: getAuthHeaders(), params: { flag: 0 } });
-      setLeaveTypes(records(data).filter(t => t.isActive === true && t.id != null));
-    } catch (error) { setLeaveTypes([]); toast.error('Error', error.message || 'Failed to load leave types'); }
-  }, []);
-  // Fetch my leaves
-  const fetchMyLeaves = useCallback(async () => {
+
+  const fetchPersonalLeaveData = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await axios.get(API_ENDPOINTS.GET_MY_LEAVES, { headers: getAuthHeaders() });
-      const serverData = records(data);
-      const transformedData = (serverData || []).map(leave => {
-        const typeName = typeof leave.leaveType === 'object' 
-          ? (leave.leaveType?.name || leave.leaveType?.leaveTypeName || 'Leave')
-          : (leave.leaveType || leave.leaveTypeName || 'Leave');
-        const days = leave.totalDays != null ? leave.totalDays : (leave.days ?? null);
-        return {
-          id: leave.leaveId || leave.id || leave._id,
-          leaveType: { name: typeName },
-          leaveTypeName: typeName,
-          startDate: leave.startDate,
-          endDate: leave.endDate || leave.startDate,
-          totalDays: days,
-          days: days,
-          status: String(leave.status || 'UNKNOWN').toUpperCase(),
-          reason: leave.reason || '',
-          createdAt: leave.appliedDate || leave.createdAt || leave.startDate,
-          appliedDate: leave.appliedDate || leave.startDate,
-          isHalfDay: days === 0.5 || Boolean(leave.isHalfDay),
-          halfDaySession: leave.halfDaySession || null
-        };
-      });
-      const merged = transformedData;
-      setLeaves(merged);
-      setTotalElements(merged.length);
-      setTotalPages(Math.ceil(merged.length / size));
-      const total = merged.length;
-      const pending = merged.filter(l => l.status === 'PENDING' || l.status === 'PENDING_L2').length;
-      const approved = merged.filter(l => l.status === 'APPROVED').length;
-      const rejected = merged.filter(l => l.status === 'REJECTED').length;
-      setStats({ total, pending, approved, rejected });
+      const headers = getLeaveAuthHeaders();
+      const [leavesRes, balRes, polRes, holRes] = await Promise.all([
+        axios.get(LEAVE_API.GET_MY_LEAVES, { headers }),
+        axios.get(LEAVE_API.MY_BALANCES, { headers }),
+        axios.get(LEAVE_API.APPLICABLE_POLICIES, { headers }),
+        axios.get(LEAVE_API.GET_ALL_HOLIDAYS, { headers }).catch(() => ({ data: { response: [] } })),
+      ]);
+
+      const [attPolicyRes, myAttRes] = await Promise.allSettled([
+        axios.get(LEAVE_API.GET_ACTIVE_POLICY, { headers }),
+        axios.get(LEAVE_API.GET_MY_ATTENDANCE, { headers }),
+      ]);
+
+      if (attPolicyRes.status === 'fulfilled' && attPolicyRes.value?.data) {
+        const ap = unwrapApiData(attPolicyRes.value.data);
+        setActivePolicy(ap && typeof ap === 'object' ? ap : null);
+      }
+      if (myAttRes.status === 'fulfilled' && myAttRes.value?.data) {
+        const ma = unwrapApiData(myAttRes.value.data);
+        setMyAttendance(Array.isArray(ma) ? ma : []);
+      }
+
+      const rawLeaves = unwrapApiData(leavesRes.data);
+      setLeaves(Array.isArray(rawLeaves) ? rawLeaves : []);
+
+      const balData = unwrapApiData(balRes.data);
+      setBalanceSummary(balData && typeof balData === 'object' ? balData : null);
+
+      const polData = unwrapApiData(polRes.data);
+      setApplicablePolicies(Array.isArray(polData) ? polData : []);
+
+      const holData = unwrapApiData(holRes.data);
+      setHolidays(Array.isArray(holData) ? holData : []);
     } catch (error) {
-      console.error('Error fetching my leaves:', error);
-      toast.error('Error', 'Failed to load your leave requests');
-      setLeaves([]);
-      setStats({ total: 0, pending: 0, approved: 0, rejected: 0 });
+      toast.error('Error', extractApiErrorMessage(error, 'Failed to load your leave data'));
     } finally {
       setLoading(false);
     }
-  }, [size]);
+  }, []);
+
+  const fetchMyCalendarEvents = useCallback(async (monthDate) => {
+    try {
+      const headers = getLeaveAuthHeaders();
+      const start = new Date(monthDate.getFullYear(), monthDate.getMonth(), 1);
+      const end = new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 0);
+      const res = await axios.get(LEAVE_API.CALENDAR_EVENTS, {
+        headers,
+        params: {
+          startDate: toDateOnlyString(start),
+          endDate: toDateOnlyString(end),
+        },
+      });
+      const events = unwrapApiData(res.data);
+      setCalendarEvents(Array.isArray(events) ? events : []);
+    } catch (error) {
+      toast.error('Calendar Error', extractApiErrorMessage(error, 'Failed to load leave calendar'));
+    }
+  }, []);
+
   useEffect(() => {
-    const init = async () => {
-      await fetchCurrentUser();
-      await fetchLeaveTypes();
-      await fetchMyLeaves();
+    fetchPersonalLeaveData();
+    const syncHandler = () => {
+      fetchPersonalLeaveData();
+      fetchMyCalendarEvents(calendarMonth);
     };
-    init();
-  }, [fetchCurrentUser, fetchLeaveTypes, fetchMyLeaves]);
-  const getFilteredLeaves = useCallback(() => {
-    const leavesArray = Array.isArray(leaves) ? leaves : [];
-    if (!debouncedSearch.trim()) return leavesArray;
-    const term = debouncedSearch.toLowerCase().trim();
-    return leavesArray.filter(leave => 
-      (leave.leaveType?.name?.toLowerCase() || leave.leaveTypeName?.toLowerCase() || '').includes(term) ||
-      (leave.reason?.toLowerCase() || '').includes(term) ||
-      (leave.status?.toLowerCase() || '').includes(term)
+    const storageHandler = (e) => {
+      if (e.key === 'hrms_leave_balance_updated_at') {
+        syncHandler();
+      }
+    };
+    window.addEventListener('hrms_attendance_updated', syncHandler);
+    window.addEventListener('hrms_active_policy_updated', syncHandler);
+    window.addEventListener('hrms_leave_balance_updated', syncHandler);
+    window.addEventListener('storage', storageHandler);
+    return () => {
+      window.removeEventListener('hrms_attendance_updated', syncHandler);
+      window.removeEventListener('hrms_active_policy_updated', syncHandler);
+      window.removeEventListener('hrms_leave_balance_updated', syncHandler);
+      window.removeEventListener('storage', storageHandler);
+    };
+  }, [fetchPersonalLeaveData, fetchMyCalendarEvents, calendarMonth]);
+
+  useEffect(() => {
+    fetchMyCalendarEvents(calendarMonth);
+  }, [calendarMonth, fetchMyCalendarEvents]);
+
+  const selectedPolicy = applicablePolicies.find(
+    (p) => String(p.leaveTypeId) === String(formData.leaveTypeId)
+  );
+  const selectedBalance = (balanceSummary?.balances || []).find(
+    (b) => String(b.leaveTypeId) === String(formData.leaveTypeId)
+  );
+  const selectablePolicies = applicablePolicies.filter((p) => p.leaveTypeActive);
+  const configuredActivePolicies = selectablePolicies.filter((p) => p.hasActivePolicy);
+
+  useEffect(() => {
+    if (!formData.leaveTypeId) {
+      setPreview(null);
+      setPreviewError('');
+      return undefined;
+    }
+
+    let active = true;
+    const effectiveEndDate = formData.isHalfDay ? formData.startDate : formData.endDate;
+    setPreviewLoading(true);
+    setPreviewError('');
+
+    const previewRequest = axios.post(
+      LEAVE_API.PREVIEW_LEAVE,
+      {
+        leaveTypeId: Number(formData.leaveTypeId),
+        startDate: formData.startDate || null,
+        endDate: effectiveEndDate || null,
+        isHalfDay: Boolean(formData.isHalfDay),
+        halfDaySession: formData.isHalfDay ? formData.halfDaySession : null,
+      },
+      { headers: getLeaveAuthHeaders() }
     );
-  }, [leaves, debouncedSearch]);
-  const filteredLeaves = getFilteredLeaves();
-  const getPaginatedLeaves = () => {
-    if (!Array.isArray(filteredLeaves)) return [];
-    const start = page * size;
-    return filteredLeaves.slice(start, start + size);
-  };
-  const paginatedLeaves = getPaginatedLeaves();
-  useEffect(() => {
-    const filtered = getFilteredLeaves();
-    const total = filtered.length;
-    setTotalPages(Math.ceil(total / size));
-    setTotalElements(total);
-    if (page !== 0 && total > 0) setPage(0);
-  }, [debouncedSearch, leaves]);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(searchTerm), 500);
-    return () => clearTimeout(timer);
-  }, [searchTerm]);
-  const validateField = (field, value) => {
-    switch(field) {
-      case 'leaveTypeId': if (!value) return 'Leave type is required'; return '';
+    if (!previewRequest || typeof previewRequest.then !== 'function') {
+      setPreviewLoading(false);
+      return undefined;
+    }
+
+    previewRequest
+      .then((res) => {
+        if (!active || !res?.data) return;
+        setPreview(unwrapApiData(res.data));
+      })
+      .catch((err) => {
+        if (!active) return;
+        const msg = extractApiErrorMessage(err, '');
+        if (err?.response || err?.message) {
+          setPreviewError(msg);
+          setPreview(null);
+        }
+      })
+      .finally(() => {
+        if (active) setPreviewLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    formData.leaveTypeId,
+    formData.startDate,
+    formData.endDate,
+    formData.isHalfDay,
+    formData.halfDaySession,
+  ]);
+
+  const validateField = (field, value, currentForm = formData) => {
+    switch (field) {
+      case 'leaveTypeId': {
+        if (!value) return 'Leave type is required';
+        const pol = applicablePolicies.find((p) => String(p.leaveTypeId) === String(value));
+        if (!pol || !pol.leaveTypeActive) return 'Selected leave type is inactive';
+        if (!pol.hasActivePolicy) return 'No active policy is configured for the selected leave type';
+        return '';
+      }
       case 'startDate':
-        if (!value) return 'Start date is required';
-        if (formData.endDate && !formData.isHalfDay && new Date(value) > new Date(formData.endDate)) return 'Start date cannot be after end date';
+        if (!value) return 'From date is required';
+        if (currentForm.endDate && !currentForm.isHalfDay && value > currentForm.endDate) {
+          return 'From date cannot be after To date';
+        }
         return '';
       case 'endDate':
-        if (!formData.isHalfDay && !value) return 'End date is required';
-        if (!formData.isHalfDay && value && formData.startDate && new Date(value) < new Date(formData.startDate)) return 'End date cannot be before start date';
+        if (!currentForm.isHalfDay && !value) return 'To date is required';
+        if (!currentForm.isHalfDay && value && currentForm.startDate && value < currentForm.startDate) {
+          return 'To date cannot be before From date';
+        }
         return '';
       case 'reason':
         if (!value?.trim()) return 'Reason is required';
-        if (value?.length > 500) return 'Reason cannot exceed 500 characters';
+        if (value.length > 500) return 'Reason cannot exceed 500 characters';
         return '';
-      default: return '';
+      default:
+        return '';
     }
   };
+
   const handleBlur = (field) => {
-    setTouched(prev => ({ ...prev, [field]: true }));
-    const error = validateField(field, formData[field]);
-    setErrors(prev => ({ ...prev, [field]: error }));
+    setTouched((prev) => ({ ...prev, [field]: true }));
+    setErrors((prev) => ({ ...prev, [field]: validateField(field, formData[field]) }));
   };
+
   const handleFormChange = (e) => {
     const { name, value, type, checked } = e.target;
-    const newValue = type === "checkbox" ? checked : value;
-    setFormData(prev => {
+    const newValue = type === 'checkbox' ? checked : value;
+    setApiError('');
+
+    setFormData((prev) => {
       const updated = { ...prev, [name]: newValue };
+      if (name === 'leaveTypeId') {
+        const nextPolicy = applicablePolicies.find((p) => String(p.leaveTypeId) === String(newValue));
+        if (!nextPolicy?.allowHalfDay) {
+          updated.isHalfDay = false;
+          updated.halfDaySession = 'MORNING';
+        }
+      }
       if (name === 'isHalfDay' && newValue) {
         updated.endDate = updated.startDate;
       }
-      if (name === 'startDate' && prev.isHalfDay) {
+      if (name === 'startDate' && updated.isHalfDay) {
         updated.endDate = newValue;
       }
-      if (name === 'startDate' && !prev.endDate && !prev.isHalfDay) {
+      if (name === 'startDate' && !prev.endDate && !updated.isHalfDay) {
         updated.endDate = newValue;
+      }
+      if (touched[name]) {
+        setErrors((prevErr) => ({ ...prevErr, [name]: validateField(name, newValue, updated) }));
       }
       return updated;
     });
-    if (touched[name]) {
-      const error = validateField(name, newValue);
-      setErrors(prev => ({ ...prev, [name]: error }));
-    }
   };
+
+  const handleResetForm = () => {
+    setFormData(INITIAL_FORM);
+    setErrors({});
+    setTouched({});
+    setApiError('');
+    setPreview(null);
+    setPreviewError('');
+  };
+
   const handleFormSubmit = async (e) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+    setApiError('');
+
     const fieldsToValidate = ['leaveTypeId', 'startDate', 'reason'];
     if (!formData.isHalfDay) fieldsToValidate.push('endDate');
     const newErrors = {};
-    fieldsToValidate.forEach(field => {
-      const error = validateField(field, formData[field]);
-      if (error) newErrors[field] = error;
+    fieldsToValidate.forEach((f) => {
+      const err = validateField(f, formData[f]);
+      if (err) newErrors[f] = err;
     });
     setErrors(newErrors);
     setTouched(fieldsToValidate.reduce((acc, f) => ({ ...acc, [f]: true }), {}));
@@ -269,266 +357,1191 @@ const LeaveManagement = ({ user }) => {
       toast.warning('Validation Error', 'Please fix the highlighted fields');
       return;
     }
+
+    if (!selectedPolicy || !selectedPolicy.hasActivePolicy) {
+      const msg = 'No active policy is configured for the selected leave type';
+      setApiError(msg);
+      toast.error('Cannot Submit', msg);
+      return;
+    }
+
+    if (preview && Array.isArray(preview.validationErrors) && preview.validationErrors.length > 0) {
+      const msg = preview.validationErrors[0];
+      setApiError(msg);
+      toast.error('Validation Error', msg);
+      return;
+    }
+
+    submittingRef.current = true;
     setSubmitting(true);
     try {
-      if (!leaveTypes.some(t => String(t.id) === String(formData.leaveTypeId))) throw new Error('Select a valid leave type');
       const payload = {
-        leaveTypeId: Number(formData.leaveTypeId), startDate: formData.startDate,
+        leaveTypeId: Number(formData.leaveTypeId),
+        startDate: formData.startDate,
         endDate: formData.isHalfDay ? formData.startDate : formData.endDate,
-        isHalfDay: Boolean(formData.isHalfDay), halfDaySession: formData.isHalfDay ? formData.halfDaySession : null,
-        reason: formData.reason.trim()
+        isHalfDay: Boolean(formData.isHalfDay && selectedPolicy.allowHalfDay),
+        halfDaySession: formData.isHalfDay && selectedPolicy.allowHalfDay ? formData.halfDaySession : null,
+        reason: formData.reason.trim(),
       };
-      const { data } = await axios.post(API_ENDPOINTS.APPLY_LEAVE, payload, { headers: getAuthHeaders() });
-      if (Number(data?.status) >= 400) throw new Error(data.message || 'Leave application failed');
-      toast.success('Success', data?.message || 'Leave applied successfully');
-      setFormData({
-        employeeName: currentUser?.name || currentUser?.fullName || "",
-        leaveTypeId: "",
-        startDate: "",
-        endDate: "",
-        isHalfDay: false,
-        halfDaySession: "MORNING",
-        reason: "",
-      });
-      setErrors({});
-      setTouched({});
+      const res = await axios.post(LEAVE_API.APPLY_LEAVE, payload, { headers: getLeaveAuthHeaders() });
+      const msg = res.data?.message || unwrapApiData(res.data) || 'Leave applied successfully';
+      toast.success('Success', typeof msg === 'string' ? msg : 'Leave applied successfully');
+
+      handleResetForm();
       setPage(0);
-      setView('list');
-      await fetchMyLeaves();
+      window.dispatchEvent(new Event('hrms_leave_updated'));
+      await Promise.all([fetchPersonalLeaveData(), fetchMyCalendarEvents(calendarMonth)]);
     } catch (error) {
-      const errorMsg = error.response?.data?.message || error.message || 'Failed to submit leave request';
-      toast.error('Error', errorMsg);
+      const msg = extractApiErrorMessage(error, 'Failed to submit leave request');
+      setApiError(msg);
+      toast.error('Application Error', msg);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
-  const formatDate = (dateString) => {
-    if (!dateString) return '-';
+
+  const handleDownloadHistory = async () => {
+    if (downloading) return;
+    setDownloading(true);
     try {
-      return new Date(dateString).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-    } catch { return dateString; }
-  };
-  const formatLeaveTypeName = (name) => {
-    if (!name) return '-';
-    const str = typeof name === 'object' ? (name.name || name.leaveTypeName || '-') : String(name);
-    return str.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
-  };
-  const getStatusBadgeClass = (status) => {
-    switch(status) {
-      case 'APPROVED': return 'badge-success';
-      case 'PENDING_L2':
-      case 'PENDING':  return 'badge-warning';
-      case 'REJECTED': return 'badge-danger';
-      default:         return 'badge-info';
+      const res = await axios.get(LEAVE_API.GET_MY_LEAVES, { headers: getLeaveAuthHeaders() });
+      const latest = unwrapApiData(res.data);
+      const list = Array.isArray(latest) ? latest : [];
+      if (list.length === 0) {
+        toast.info('No Records', 'No leave history to download.');
+        return;
+      }
+
+      const csv = buildLeaveHistoryCsv(list);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `my-leave-history-${toDateOnlyString(new Date())}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(url);
+      toast.success('Downloaded', 'Leave history CSV downloaded.');
+    } catch (error) {
+      toast.error('Download Failed', extractApiErrorMessage(error, 'Failed to download leave history'));
+    } finally {
+      setDownloading(false);
     }
   };
-  const getStatusText = (status) => {
-    switch(status) {
-      case 'APPROVED': return 'Approved';
-      case 'PENDING_L2':
-      case 'PENDING':  return 'Pending';
-      case 'REJECTED': return 'Rejected';
-      default: return status || 'Unknown';
+
+  const filteredLeaves = leaves.filter((leave) => {
+    if (statusFilter !== 'ALL' && String(leave.status || '').toUpperCase() !== statusFilter) {
+      return false;
     }
-  };
-  const getPaginationRange = () => {
-    if (totalPages <= 1) return [];
-    const delta = 2;
-    const range = [];
-    const left = Math.max(0, page - delta);
-    const right = Math.min(totalPages - 1, page + delta);
-    if (left > 0) {
-      range.push(0);
-      if (left > 1) range.push('...');
-    }
-    for (let i = left; i <= right; i++) range.push(i);
-    if (right < totalPages - 1) {
-      if (right < totalPages - 2) range.push('...');
-      range.push(totalPages - 1);
-    }
-    return range;
-  };
-  if (loading && view === 'list' && leaves.length === 0) return <LoadingSpinner message="Loading your leave requests..." />;
-  // ──────────────────────────────────────────────────────────────
-  // FORM VIEW (matching Branch/CreateTask design)
-  // ──────────────────────────────────────────────────────────────
-  if (view === 'form') {
-    if (loadingUser) return <LoadingSpinner message="Loading user profile..." />;
-    const fieldErrClass = (field) => (errors[field] && touched[field] ? 'has-error' : '');
-    const fieldOkClass = (field) => (touched[field] && !errors[field] && formData[field] ? 'has-ok' : '');
+    if (!searchTerm.trim()) return true;
+    const term = searchTerm.toLowerCase().trim();
     return (
-      <div className="emp-root">
-        <div className="emp-header" style={{ justifyContent: 'space-between' }}>
-          <div>
-            <h1 className="emp-title">Apply Leave</h1>
-            <p className="emp-subtitle">Submit a new leave request</p>
-          </div>
-          <button className="emp-back-btn" onClick={() => { setView('list'); setErrors({}); setTouched({}); }}>
-            <FaArrowLeft size={12} /> Back
-          </button>
-        </div>
-        <div className="emp-form-wrap">
-          <form onSubmit={handleFormSubmit} noValidate className="emp-form-compact">
-            <div className="emp-form-section-compact">
-              <div className="emp-section-label">Leave Details</div>
-              <div className="emp-form-grid-3col">
-                <div className="emp-field-compact" style={{ gridColumn: 'span 3' }}>
-                  <label>Employee Name</label>
-                  <input type="text" value={formData.employeeName || ''} style={{ background: '#f0f2ff', cursor: 'not-allowed', fontWeight: 500 }} readOnly />
-                  <small className="task-hint-text">Auto-filled from your profile</small>
-                </div>
-                <div className={`emp-field-compact ${fieldErrClass('leaveTypeId')} ${fieldOkClass('leaveTypeId')}`}>
-                  <label className="required">Leave Type</label>
-                  <select name="leaveTypeId" value={formData.leaveTypeId} onChange={handleFormChange} onBlur={() => handleBlur('leaveTypeId')}>
-                    <option value="">Select leave type</option>
-                    {leaveTypes.map(type => (
-                      <option key={type.id} value={type.id}>
-                        {formatLeaveTypeName(type.name)}{type.maxDaysPerYear ? ` (${type.maxDaysPerYear} days/yr)` : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <FieldError msg={errors.leaveTypeId} />
-                </div>
-                <div className={`emp-field-compact ${fieldErrClass('startDate')}`}>
-                  <label className="required">Start Date</label>
-                  <input type="date" name="startDate" value={formData.startDate} onChange={handleFormChange} onBlur={() => handleBlur('startDate')} />
-                  <FieldError msg={errors.startDate} />
-                </div>
-                <div className={`emp-field-compact ${!formData.isHalfDay && fieldErrClass('endDate')}`}>
-                  <label>{!formData.isHalfDay && <span className="required">End Date</span>}{formData.isHalfDay && 'End Date'}</label>
-                  <input type="date" name="endDate" value={formData.endDate} onChange={handleFormChange} onBlur={() => handleBlur('endDate')} disabled={formData.isHalfDay} />
-                  {formData.isHalfDay && <small className="task-hint-text">Disabled for half‑day requests</small>}
-                  <FieldError msg={!formData.isHalfDay ? errors.endDate : ''} />
-                </div>
-                <div className="emp-field-compact">
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                    <input type="checkbox" name="isHalfDay" checked={formData.isHalfDay} onChange={handleFormChange} style={{ width: '16px', height: '16px', margin: 0 }} />
-                    Half Day Leave
-                  </label>
-                </div>
-                {formData.isHalfDay && (
-                  <div className="emp-field-compact">
-                    <label className="required">Session</label>
-                    <select name="halfDaySession" value={formData.halfDaySession} onChange={handleFormChange}>
-                      <option value="MORNING">Morning (First Half)</option>
-                      <option value="AFTERNOON">Afternoon (Second Half)</option>
-                    </select>
-                  </div>
-                )}
-                <div className={`emp-field-compact ${fieldErrClass('reason')}`} style={{ gridColumn: 'span 3' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <label className="required">Reason</label>
-                    <span className="char-count" style={{ color: (formData.reason?.length || 0) > 400 ? '#f97316' : '#8b92b8' }}>
-                      {(formData.reason?.length || 0)}/500
-                    </span>
-                  </div>
-                  <textarea rows="3" name="reason" value={formData.reason} onChange={handleFormChange} onBlur={() => handleBlur('reason')} placeholder="Brief reason for leave..." maxLength={500} />
-                  <FieldError msg={errors.reason} />
-                  <small className="task-hint-text">Provide a clear reason for your leave request</small>
-                </div>
-              </div>
-            </div>
-            <div className="emp-form-actions">
-              <button type="button" className="emp-cancel-btn" onClick={() => { setView('list'); setErrors({}); setTouched({}); }}>Cancel</button>
-              <button type="submit" className="emp-add-btn" disabled={submitting} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                {submitting ? <><span className="emp-spinner" /> Submitting...</> : <><FaSave size={12} /> Apply Leave</>}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
+      (leave.leaveType || '').toLowerCase().includes(term) ||
+      (leave.reason || '').toLowerCase().includes(term) ||
+      (leave.status || '').toLowerCase().includes(term) ||
+      formatLeaveStatusLabel(leave.status).toLowerCase().includes(term)
     );
+  });
+
+  const totalElements = filteredLeaves.length;
+  const totalPages = Math.max(1, Math.ceil(totalElements / size));
+  const safePage = Math.min(page, totalPages - 1);
+  const paginatedLeaves = filteredLeaves.slice(safePage * size, safePage * size + size);
+
+  const stats = {
+    total: leaves.length,
+    pending: leaves.filter((l) => l.status === 'PENDING' || l.status === 'PENDING_L2').length,
+    approved: leaves.filter((l) => l.status === 'APPROVED').length,
+    rejected: leaves.filter((l) => l.status === 'REJECTED').length,
+  };
+
+  const renderPersonalCalendar = () => {
+    const year = calendarMonth.getFullYear();
+    const month = calendarMonth.getMonth();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const firstDay = new Date(year, month, 1).getDay();
+    const todayStr = getTodayYMD();
+    const rosterMap = getRosterAssignments();
+    const shiftSys = getShiftSystemSettings();
+    const empId = user?.employeeId || user?.id || '';
+    const cells = [];
+
+    for (let i = 0; i < firstDay; i += 1) {
+      cells.push(<div key={`empty-${i}`} className="calendar-day empty" />);
+    }
+
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const matchedHoliday = findMatchingHolidayForEmployee({ dateStr, holidays, employee: user });
+      const dayLeaves = calendarEvents.filter((ev) => {
+        const s = normalizeYMD(ev.startDate);
+        const e = normalizeYMD(ev.endDate || ev.startDate);
+        return s && e && dateStr >= s && dateStr <= e;
+      });
+      const approvedLeave = dayLeaves.find((l) => String(l.status || '').toUpperCase() === 'APPROVED') || null;
+      const pendingLeave = dayLeaves.find((l) => {
+        const st = String(l.status || '').toUpperCase();
+        return st === 'PENDING' || st === 'PENDING_L2';
+      }) || null;
+      const attRec = myAttendance.find((a) => normalizeYMD(a.date || a.attendanceDate || a.punchDate) === dateStr) || null;
+      const isWeeklyOff = isDateWeeklyOffForEmployee({
+        dateStr,
+        employeeId: empId,
+        rosterMap,
+        activePolicy,
+        shiftSystemSettings: shiftSys,
+      });
+
+      const resolved = resolveCalendarDayStatus({
+        dateStr,
+        todayStr,
+        attendanceRecord: attRec,
+        approvedLeave,
+        pendingLeave,
+        holiday: matchedHoliday,
+        isWeeklyOff,
+        mode: 'leave',
+      });
+
+      let statusClass = CALENDAR_STATUS_META[resolved.status]?.cssClass || '';
+      if (!approvedLeave && !pendingLeave && !matchedHoliday && !isWeeklyOff && !attRec) {
+        const rejectedLeave = dayLeaves.find((l) => String(l.status || '').toUpperCase() === 'REJECTED');
+        if (rejectedLeave) statusClass = 'calendar-day-absent';
+      }
+
+      const tooltipParts = [];
+      if (resolved.label) tooltipParts.push(resolved.label);
+      dayLeaves.forEach((l) =>
+        tooltipParts.push(
+          `${formatLeaveTypeLabel(l.leaveType)} (${formatLeaveStatusLabel(l.status)})${
+            l.isHalfDay ? ` - ${l.halfDaySession || 'Half Day'}` : ''
+          }`
+        )
+      );
+
+      cells.push(
+        <div
+          key={dateStr}
+          className={`calendar-day ${statusClass} ${dateStr === todayStr ? 'calendar-day-today' : ''}`}
+          title={tooltipParts.join('\n') || 'Working Day'}
+        >
+          <span className="calendar-day-number">{day}</span>
+          {(statusClass && statusClass !== 'calendar-day-future') && <span className="calendar-day-indicator" />}
+        </div>
+      );
+    }
+
+    return cells;
+  };
+
+  if (loading && leaves.length === 0 && !balanceSummary) {
+    return <LoadingSpinner message="Loading your leave workspace..." />;
   }
-  // ──────────────────────────────────────────────────────────────
-  // LIST VIEW
-  // ──────────────────────────────────────────────────────────────
+
+  const availableDisplay = preview
+    ? `${Number(preview.availableBalance || 0).toFixed(2)} days`
+    : selectedBalance
+      ? `${Number(selectedBalance.remaining || 0).toFixed(2)} days`
+      : 'Select leave type';
+
+  const calculatedDaysDisplay = previewLoading
+    ? 'Calculating...'
+    : preview && formData.startDate
+      ? `${Number(preview.chargeableDays || 0).toFixed(2)} day${Number(preview.chargeableDays) === 1 ? '' : 's'}`
+      : 'Pick dates';
+
+  const joiningBackOnDisplay = previewLoading
+    ? 'Calculating...'
+    : preview?.joiningBackOn
+      ? `${formatDisplayDate(preview.joiningBackOn)}${preview.joiningBackOnNote ? ` (${preview.joiningBackOnNote})` : ''}`
+      : formData.startDate
+        ? 'Calculated after valid dates'
+        : 'Pick dates';
+
   return (
     <div className="emp-root">
-      <div className="emp-header" style={{ justifyContent: 'space-between' }}>
+      {/* Header */}
+      <div className="emp-header" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h1 className="emp-title">My Leaves</h1>
-          <p className="emp-subtitle">{totalElements} total leave requests</p>
+          <h1 className="emp-title">My Leave Center</h1>
+          <p className="emp-subtitle">
+            Apply for leave, inspect live policy balances, track approvals, and export your leave history.
+          </p>
         </div>
-        <button className="emp-add-btn" onClick={() => setView('form')}>
-          <FaPlus size={13} /> Apply for Leave
-        </button>
-      </div>
-      {/* Stats Cards - Centered (icon above label/value) */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px', marginBottom: '24px' }}>
-        <div className="stat-card" style={{ padding: '20px 16px', background: 'var(--card-bg)', border: '1px solid var(--border-light)', borderRadius: '18px', display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, background: '#ede9fe', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 12, color: '#6366f1', fontSize: 20 }}><FaFilter /></div>
-          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: "'Sora', sans-serif" }}>Total Requests</div>
-          <div style={{ fontSize: 32, fontWeight: 700, fontFamily: "'Sora', sans-serif", lineHeight: 1.2, marginTop: 4 }}>{stats.total}</div>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>All time</div>
-        </div>
-        <div className="stat-card" style={{ padding: '20px 16px', background: 'var(--card-bg)', border: '1px solid var(--border-light)', borderRadius: '18px', display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, background: '#fef3c7', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 12, color: '#f59e0b', fontSize: 20 }}><FaClock /></div>
-          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: "'Sora', sans-serif" }}>Pending</div>
-          <div style={{ fontSize: 32, fontWeight: 700, fontFamily: "'Sora', sans-serif", lineHeight: 1.2, marginTop: 4 }}>{stats.pending}</div>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Awaiting approval</div>
-        </div>
-        <div className="stat-card" style={{ padding: '20px 16px', background: 'var(--card-bg)', border: '1px solid var(--border-light)', borderRadius: '18px', display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, background: '#d1fae5', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 12, color: '#10b981', fontSize: 20 }}><FaCheckCircle /></div>
-          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: "'Sora', sans-serif" }}>Approved</div>
-          <div style={{ fontSize: 32, fontWeight: 700, fontFamily: "'Sora', sans-serif", lineHeight: 1.2, marginTop: 4 }}>{stats.approved}</div>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Approved leaves</div>
-        </div>
-        <div className="stat-card" style={{ padding: '20px 16px', background: 'var(--card-bg)', border: '1px solid var(--border-light)', borderRadius: '18px', display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, background: '#fee2e2', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 12, color: '#ef4444', fontSize: 20 }}><FaTimesCircle /></div>
-          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: "'Sora', sans-serif" }}>Rejected</div>
-          <div style={{ fontSize: 32, fontWeight: 700, fontFamily: "'Sora', sans-serif", lineHeight: 1.2, marginTop: 4 }}>{stats.rejected}</div>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Rejected leaves</div>
-        </div>
-      </div>
-      <div className="emp-search-bar">
-        <div className="emp-search-wrap">
-          <FaSearch className="emp-search-icon" size={12} />
-          <input className="emp-search-input" type="text" placeholder="Search by leave type, reason or status…" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
-          {searchTerm && <button className="emp-search-clear" onClick={() => setSearchTerm('')}><FaTimes size={11} /></button>}
+
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={activeSection === 'workspace' ? 'emp-add-btn' : 'emp-back-btn'}
+            onClick={() => setActiveSection('workspace')}
+          >
+            <FaListUl size={12} /> Apply & Requests
+          </button>
+          <button
+            type="button"
+            className={activeSection === 'calendar' ? 'emp-add-btn' : 'emp-back-btn'}
+            onClick={() => setActiveSection('calendar')}
+          >
+            <FaCalendarAlt size={12} /> My Leave Calendar
+          </button>
+          <button
+            type="button"
+            className="emp-back-btn"
+            onClick={() => {
+              setActiveSection('workspace');
+              setApiError('');
+              setTimeout(() => applyFormRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }), 0);
+            }}
+          >
+            <FaPlus size={12} /> Apply Leave
+          </button>
         </div>
       </div>
-      <div className="emp-table-card">
-        <div className="emp-table-wrap">
-          <table className="emp-table">
-            <thead>
-              <tr><th>#</th><th>Leave Type</th><th>Duration</th><th>Days</th><th>Session</th><th>Reason</th><th>Applied Date</th><th>Status</th></tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr><td colSpan="8" className="emp-empty"><div className="emp-empty-inner"><FaSpinner className="emp-spinner" style={{ width: 24, height: 24, marginBottom: 12 }} /><p>Loading your leave requests...</p></div></td></tr>
-              ) : paginatedLeaves.length > 0 ? (
-                paginatedLeaves.map((leave, idx) => (
-                  <tr key={leave?.id || idx} className="emp-row">
-                    <td className="emp-sno">{page * size + idx + 1}</td>
-                    <td><span className="emp-pill emp-pill--indigo">{formatLeaveTypeName(leave?.leaveType?.name || leave?.leaveTypeName)}</span></td>
-                    <td className="emp-date">{formatDate(leave?.startDate)} → {formatDate(leave?.endDate)}</td>
-                    <td>{leave?.totalDays ?? leave?.days ?? '-'}</td>
-                    <td>{leave?.isHalfDay ? (leave?.halfDaySession === 'MORNING' ? 'Morning' : 'Afternoon') : 'Full Day'}</td>
-                    <td style={{ maxWidth: '200px', whiteSpace: 'normal', wordBreak: 'break-word' }}>{leave?.reason || '-'}</td>
-                    <td className="emp-date">{formatDate(leave?.createdAt || leave?.appliedDate)}</td>
-                    <td><span className={getStatusBadgeClass(leave?.status)}>{getStatusText(leave?.status)}</span></td>
-                  </tr>
-                ))
-              ) : (
-                <tr><td colSpan="8" className="emp-empty"><div className="emp-empty-inner"><span className="emp-empty-icon">📋</span><p>No leave requests found</p><small>Apply for a new leave using the button above</small></div></td></tr>
-              )}
-            </tbody>
-           </table>
-        </div>
-        {totalPages > 1 && (
-          <div className="emp-pagination">
-            <span className="emp-page-info">Showing {page * size + 1}–{Math.min((page + 1) * size, totalElements)} of {totalElements} requests</span>
-            <div className="emp-page-controls">
-              <button className="emp-page-btn" disabled={page === 0} onClick={() => setPage(page - 1)}>← Prev</button>
-              {getPaginationRange().map((pg, i) => pg === '...' ? <span key={`dots-${i}`} className="emp-page-dots">…</span> : (
-                <button key={pg} className={`emp-page-num ${pg === page ? 'active' : ''}`} onClick={() => setPage(pg)}>{pg + 1}</button>
-              ))}
-              <button className="emp-page-btn" disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>Next →</button>
+
+      {/* Read-only Employee Leave Metadata Bar */}
+      {balanceSummary && (
+        <div
+          className="emp-table-card"
+          style={{
+            padding: '14px 18px',
+            marginBottom: '18px',
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '18px',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <FaUserTie color="var(--accent-indigo)" size={16} />
+            <div style={{ fontSize: '13px' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Reporting Manager: </span>
+              <strong>{balanceSummary.reportingManagerName || 'Not Assigned'}</strong>
             </div>
           </div>
-        )}
-      </div>
+          <div style={{ fontSize: '13px' }}>
+            <span style={{ color: 'var(--text-muted)' }}>Joining Date: </span>
+            <strong>{formatDisplayDate(balanceSummary.joiningDate)}</strong>
+          </div>
+          <div style={{ fontSize: '13px' }}>
+            <span style={{ color: 'var(--text-muted)' }}>Department / Branch: </span>
+            <strong>
+              {balanceSummary.departmentName || '-'}
+              {balanceSummary.branchName ? ` • ${balanceSummary.branchName}` : ''}
+            </strong>
+          </div>
+        </div>
+      )}
+
+      {/* MY LEAVE CALENDAR */}
+      {activeSection === 'calendar' && (
+        <div className="attendance-table-card" style={{ overflow: 'visible', marginBottom: '24px' }}>
+          <div
+            style={{
+              padding: '16px 20px',
+              borderBottom: '1px solid var(--border-light)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px',
+            }}
+          >
+            <div>
+              <h3 style={{ fontSize: '16px', fontWeight: 700, margin: 0 }}>My Leave Calendar</h3>
+              <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '2px 0 0' }}>
+                {calendarMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })} • Personal leaves & public holidays
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                type="button"
+                className="calendar-nav-btn"
+                onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1, 1))}
+              >
+                <FaChevronLeft size={12} />
+              </button>
+              <button
+                type="button"
+                className="calendar-nav-btn"
+                onClick={() => setCalendarMonth(new Date())}
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                className="calendar-nav-btn"
+                onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 1))}
+              >
+                <FaChevronRight size={12} />
+              </button>
+            </div>
+          </div>
+
+          <div className="attendance-root" style={{ padding: '18px' }}>
+            <style>{ATTENDANCE_CALENDAR_SCOPED_CSS}</style>
+            <div className="calendar-grid">
+              {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+                <div key={d} className="calendar-weekday" style={{ fontSize: '13px', padding: '8px' }}>
+                  {d}
+                </div>
+              ))}
+              {renderPersonalCalendar()}
+            </div>
+            <div className="calendar-legend" style={{ gap: '12px', paddingTop: '14px', flexWrap: 'wrap' }}>
+              <div className="legend-item"><span className="legend-color present-color" /><span>Present</span></div>
+              <div className="legend-item"><span className="legend-color absent-color" /><span>Absent</span></div>
+              <div className="legend-item"><span className="legend-color leave-color" /><span>Approved Leave</span></div>
+              <div className="legend-item"><span className="legend-color halfday-color" /><span>Half Day</span></div>
+              <div className="legend-item"><span className="legend-color weekend-color" /><span>Weekly Off</span></div>
+              <div className="legend-item"><span className="legend-color holiday-color" /><span>Holiday</span></div>
+              <div className="legend-item"><span className="legend-color pending-leave-color" /><span>Pending Leave</span></div>
+              <div className="legend-item"><span className="legend-color future-color" /><span>Upcoming Working Day</span></div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MAIN WORKSPACE: APPLY LEAVE + SIDE PANEL ABOVE, REQUESTS & BALANCES BELOW */}
+      {activeSection === 'workspace' && (
+        <>
+          <div className="lm-apply-layout" ref={applyFormRef}>
+            {/* MAIN SECTION: LEAVE APPLICATION */}
+            <div className="emp-form-wrap">
+              <div
+                style={{
+                  padding: '16px 20px',
+                  borderBottom: '1px solid var(--border-light)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                }}
+              >
+                <div>
+                  <h2 style={{ fontSize: '17px', fontWeight: 700, margin: 0 }}>Leave Application</h2>
+                  <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '2px 0 0' }}>
+                    Calculated days, balances, and return dates update live from HR&apos;s active policy.
+                  </p>
+                </div>
+                <span className="emp-pill emp-pill--indigo">
+                  {configuredActivePolicies.length} Active Type{configuredActivePolicies.length === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              <form onSubmit={handleFormSubmit} noValidate className="emp-form-compact">
+                {apiError && (
+                  <div
+                    role="alert"
+                    style={{
+                      background: '#fee2e2',
+                      border: '1px solid #fecaca',
+                      color: '#b91c1c',
+                      padding: '10px 14px',
+                      borderRadius: '10px',
+                      fontSize: '13px',
+                      marginBottom: '14px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                    }}
+                  >
+                    <FaExclamationCircle size={14} />
+                    <span>{apiError}</span>
+                  </div>
+                )}
+
+                {previewError && (
+                  <div
+                    style={{
+                      background: '#fef2f2',
+                      border: '1px solid #fecaca',
+                      color: '#b91c1c',
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      marginBottom: '12px',
+                      fontSize: '13px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                    }}
+                  >
+                    <FaExclamationCircle size={13} />
+                    <span>{previewError}</span>
+                  </div>
+                )}
+
+                {preview && Array.isArray(preview.validationErrors) && preview.validationErrors.length > 0 && (
+                  <div
+                    style={{
+                      background: '#fffbeb',
+                      border: '1px solid #fde68a',
+                      color: '#92400e',
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      marginBottom: '12px',
+                      fontSize: '13px',
+                    }}
+                  >
+                    <strong style={{ display: 'block', marginBottom: '4px' }}>Policy Validation</strong>
+                    <ul style={{ margin: 0, paddingLeft: '18px' }}>
+                      {preview.validationErrors.map((errMsg, idx) => (
+                        <li key={idx}>{errMsg}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Read-only Reporting Manager & Joining Date strip */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                    gap: '10px',
+                    marginBottom: '14px',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    background: '#f8fafc',
+                    border: '1px solid var(--border-light)',
+                  }}
+                >
+                  <div>
+                    <div className="lm-readonly-label">REPORTING MANAGER (READ-ONLY)</div>
+                    <div style={{ fontSize: '13px', fontWeight: 700, marginTop: '2px' }}>
+                      {preview?.reportingManagerName || balanceSummary?.reportingManagerName || 'Not Assigned'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="lm-readonly-label">JOINING DATE</div>
+                    <div style={{ fontSize: '13px', fontWeight: 700, marginTop: '2px' }}>
+                      {formatDisplayDate(preview?.joiningDate || balanceSummary?.joiningDate)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Read-only Calculated Leave Days, Available Balance, Joining Back On */}
+                <div className="lm-readonly-grid">
+                  <div className="lm-readonly-box">
+                    <div className="lm-readonly-label">Calculated Leave Days</div>
+                    <div className="lm-readonly-val" style={{ color: '#0f766e' }}>
+                      {calculatedDaysDisplay}
+                    </div>
+                  </div>
+                  <div className="lm-readonly-box">
+                    <div className="lm-readonly-label">Available Balance</div>
+                    <div className="lm-readonly-val" style={{ color: 'var(--accent-indigo)' }}>
+                      {availableDisplay}
+                    </div>
+                  </div>
+                  <div className="lm-readonly-box">
+                    <div className="lm-readonly-label">Joining Back On</div>
+                    <div className="lm-readonly-val" style={{ fontSize: '13px' }}>
+                      {joiningBackOnDisplay}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Your Leave Balance summary strip (from HR-set database balances) */}
+                {(balanceSummary?.balances || []).length > 0 && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '8px',
+                      alignItems: 'center',
+                      marginBottom: '14px',
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      background: '#f0f9ff',
+                      border: '1px solid #bae6fd',
+                      fontSize: '12px',
+                      color: '#0c4a6e',
+                    }}
+                  >
+                    <strong style={{ marginRight: '4px' }}>Your Leave Balance:</strong>
+                    {balanceSummary.balances.map((b) => (
+                      <span
+                        key={b.leaveTypeId}
+                        style={{
+                          background: '#fff',
+                          border: '1px solid #bae6fd',
+                          borderRadius: '8px',
+                          padding: '3px 8px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {formatLeaveTypeLabel(b.leaveTypeName)}: {Number(b.remaining || 0).toFixed(2)}d
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="emp-form-section-compact" style={{ marginBottom: 0 }}>
+                  <div className="emp-form-grid-3col">
+                    <div className={`emp-field-compact ${errors.leaveTypeId && touched.leaveTypeId ? 'has-error' : ''}`}>
+                      <label htmlFor="leave-type-select">
+                        Leave Type <span className="req">*</span>
+                      </label>
+                      <select
+                        id="leave-type-select"
+                        name="leaveTypeId"
+                        value={formData.leaveTypeId}
+                        onChange={handleFormChange}
+                        onBlur={() => handleBlur('leaveTypeId')}
+                        disabled={submitting}
+                      >
+                        <option value="">Select leave type</option>
+                        {selectablePolicies.map((pol) => {
+                          const matchedBal = (balanceSummary?.balances || []).find(
+                            (b) => String(b.leaveTypeId) === String(pol.leaveTypeId)
+                          );
+                          return (
+                            <option key={pol.leaveTypeId} value={pol.leaveTypeId} disabled={!pol.hasActivePolicy}>
+                              {formatLeaveTypeLabel(pol.leaveTypeName)}
+                              {pol.hasActivePolicy
+                                ? `${matchedBal ? ` (Balance: ${Number(matchedBal.remaining || 0).toFixed(2)}d)` : ''}${
+                                    pol.maxDaysPerYear ? ` · ${pol.maxDaysPerYear} days/yr` : ''
+                                  }`
+                                : ' — No active policy'}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      <FieldError msg={errors.leaveTypeId} />
+                      {formData.leaveTypeId && (selectedBalance || preview) && (
+                        <small style={{ color: '#0369a1', fontSize: '11px', fontWeight: 600 }}>
+                          Your balance is{' '}
+                          {Number(
+                            preview?.availableBalance ?? selectedBalance?.remaining ?? 0
+                          ).toFixed(2)}{' '}
+                          days
+                        </small>
+                      )}
+                      {selectablePolicies.length === 0 && (
+                        <small style={{ color: '#b45309', fontSize: '11px' }}>
+                          No active leave types configured. Contact HR.
+                        </small>
+                      )}
+                      {selectedPolicy && !selectedPolicy.hasActivePolicy && (
+                        <small style={{ color: '#b91c1c', fontSize: '11px' }}>
+                          No active policy is configured for this leave type.
+                        </small>
+                      )}
+                    </div>
+
+                    <div className={`emp-field-compact ${errors.startDate && touched.startDate ? 'has-error' : ''}`}>
+                      <label htmlFor="leave-start-date">
+                        From Date <span className="req">*</span>
+                      </label>
+                      <input
+                        id="leave-start-date"
+                        type="date"
+                        name="startDate"
+                        value={formData.startDate}
+                        onChange={handleFormChange}
+                        onBlur={() => handleBlur('startDate')}
+                        disabled={submitting}
+                      />
+                      <FieldError msg={errors.startDate} />
+                    </div>
+
+                    <div className={`emp-field-compact ${!formData.isHalfDay && errors.endDate && touched.endDate ? 'has-error' : ''}`}>
+                      <label htmlFor="leave-end-date">
+                        To Date {!formData.isHalfDay && <span className="req">*</span>}
+                      </label>
+                      <input
+                        id="leave-end-date"
+                        type="date"
+                        name="endDate"
+                        value={formData.isHalfDay ? formData.startDate : formData.endDate}
+                        onChange={handleFormChange}
+                        onBlur={() => handleBlur('endDate')}
+                        disabled={submitting || formData.isHalfDay}
+                      />
+                      <FieldError msg={!formData.isHalfDay ? errors.endDate : ''} />
+                    </div>
+
+                    {selectedPolicy?.allowHalfDay && (
+                      <div className="emp-field-compact">
+                        <label htmlFor="leave-half-day">Half-Day Option</label>
+                        <label
+                          htmlFor="leave-half-day"
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '7px 10px',
+                            border: '1px solid var(--border-medium)',
+                            borderRadius: '6px',
+                            background: formData.isHalfDay ? '#fdf2f8' : '#fff',
+                            cursor: submitting ? 'not-allowed' : 'pointer',
+                            marginBottom: 0,
+                          }}
+                        >
+                          <input
+                            id="leave-half-day"
+                            type="checkbox"
+                            name="isHalfDay"
+                            checked={formData.isHalfDay}
+                            onChange={handleFormChange}
+                            disabled={submitting}
+                            style={{ width: '15px', height: '15px', margin: 0 }}
+                          />
+                          <span>Apply as Half-Day (0.5 day)</span>
+                        </label>
+                      </div>
+                    )}
+
+                    {formData.isHalfDay && selectedPolicy?.allowHalfDay && (
+                      <div className="emp-field-compact">
+                        <label htmlFor="leave-half-session">
+                          Half-Day Session <span className="req">*</span>
+                        </label>
+                        <select
+                          id="leave-half-session"
+                          name="halfDaySession"
+                          value={formData.halfDaySession}
+                          onChange={handleFormChange}
+                          disabled={submitting}
+                        >
+                          <option value="MORNING">Morning (First Half)</option>
+                          <option value="AFTERNOON">Afternoon (Second Half)</option>
+                        </select>
+                      </div>
+                    )}
+
+                    <div
+                      className={`emp-field-compact ${errors.reason && touched.reason ? 'has-error' : ''}`}
+                      style={{ gridColumn: '1 / -1' }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <label htmlFor="leave-reason">
+                          Reason <span className="req">*</span>
+                        </label>
+                        <span className="char-count">{(formData.reason || '').length}/500</span>
+                      </div>
+                      <textarea
+                        id="leave-reason"
+                        rows="3"
+                        name="reason"
+                        value={formData.reason}
+                        onChange={handleFormChange}
+                        onBlur={() => handleBlur('reason')}
+                        placeholder="Reason for leave..."
+                        maxLength={500}
+                        disabled={submitting}
+                      />
+                      <FieldError msg={errors.reason} />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="lm-form-actions">
+                  <button
+                    type="button"
+                    className="emp-cancel-btn"
+                    onClick={handleResetForm}
+                    disabled={submitting}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <FaUndo size={11} /> Reset
+                  </button>
+                  <button
+                    type="submit"
+                    className="emp-submit-btn"
+                    disabled={submitting || (selectedPolicy && !selectedPolicy.hasActivePolicy)}
+                  >
+                    {submitting ? (
+                      <>
+                        <FaSpinner className="emp-spinner" /> Submitting...
+                      </>
+                    ) : (
+                      <>
+                        <FaSave size={12} /> Submit Leave Request
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* SIDE PANEL: SELECTED LEAVE TYPE BALANCE & POLICY DETAILS */}
+            <aside className="emp-table-card lm-side-panel">
+              <div style={{ padding: '16px 18px', borderBottom: '1px solid var(--border-light)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <FaShieldAlt color="var(--accent-indigo)" size={15} />
+                  <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>
+                    {selectedPolicy
+                      ? `${formatLeaveTypeLabel(selectedPolicy.leaveTypeName)} Policy & Balance`
+                      : 'Balance & Policy Summary'}
+                  </h3>
+                </div>
+                <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '2px 0 0' }}>
+                  {selectedPolicy
+                    ? `Cycle ${preview?.balanceYear || balanceSummary?.year || new Date().getFullYear()}`
+                    : 'Choose a leave type to view live entitlements and rules'}
+                </p>
+              </div>
+
+              <div style={{ padding: '16px 18px' }}>
+                {selectedPolicy ? (
+                  <>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr',
+                        gap: '10px',
+                        marginBottom: '14px',
+                      }}
+                    >
+                      <div className="lm-readonly-box">
+                        <div className="lm-readonly-label">Annual Limit</div>
+                        <div className="lm-readonly-val">
+                          {preview
+                            ? `${Number(preview.annualEntitlement || 0).toFixed(2)}d`
+                            : selectedBalance?.maxDaysPerYear != null
+                              ? `${Number(selectedBalance.maxDaysPerYear).toFixed(2)}d`
+                              : selectedPolicy.maxDaysPerYear != null
+                                ? `${Number(selectedPolicy.maxDaysPerYear).toFixed(2)}d`
+                                : '—'}
+                        </div>
+                      </div>
+                      <div className="lm-readonly-box">
+                        <div className="lm-readonly-label">Credited</div>
+                        <div className="lm-readonly-val">
+                          {preview
+                            ? `${Number(preview.creditedEntitlement || 0).toFixed(2)}d`
+                            : selectedBalance
+                              ? `${Number(selectedBalance.totalAllocated || 0).toFixed(2)}d`
+                              : '0.00d'}
+                        </div>
+                      </div>
+                      <div className="lm-readonly-box">
+                        <div className="lm-readonly-label">Carried Forward</div>
+                        <div className="lm-readonly-val">
+                          {preview
+                            ? `${Number(preview.carriedForward || 0).toFixed(2)}d`
+                            : selectedBalance
+                              ? `${Number(selectedBalance.carriedForward || 0).toFixed(2)}d`
+                              : '0.00d'}
+                        </div>
+                      </div>
+                      <div className="lm-readonly-box">
+                        <div className="lm-readonly-label">Leaves Used</div>
+                        <div className="lm-readonly-val">
+                          {preview
+                            ? `${Number(preview.used || 0).toFixed(2)}d`
+                            : selectedBalance
+                              ? `${Number(selectedBalance.used || 0).toFixed(2)}d`
+                              : '0.00d'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '12px',
+                        borderRadius: '10px',
+                        background: selectedPolicy.hasActivePolicy ? '#fdf2f8' : '#fef2f2',
+                        border: `1px solid ${selectedPolicy.hasActivePolicy ? 'var(--accent-indigo-pale)' : '#fecaca'}`,
+                        marginBottom: '14px',
+                      }}
+                    >
+                      <div className="lm-readonly-label">Available Balance</div>
+                      <div
+                        style={{
+                          fontSize: '20px',
+                          fontWeight: 700,
+                          color: selectedPolicy.hasActivePolicy ? 'var(--accent-indigo)' : '#b91c1c',
+                        }}
+                      >
+                        {availableDisplay}
+                      </div>
+                    </div>
+
+                    <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+                      Applicable Policy Rules
+                    </div>
+                    {selectedPolicy.hasActivePolicy ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: 'var(--text-muted)' }}>Allocation Method</span>
+                          <strong>{formatAllocationMethod(selectedPolicy.allocationMethod)}</strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: 'var(--text-muted)' }}>Half-Day Leave</span>
+                          <strong>{selectedPolicy.allowHalfDay ? 'Permitted' : 'Not Permitted'}</strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: 'var(--text-muted)' }}>Backdated Leave</span>
+                          <strong>{selectedPolicy.allowBackdatedLeave ? 'Allowed' : 'Not Allowed'}</strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: 'var(--text-muted)' }}>Max Days / Request</span>
+                          <strong>{selectedPolicy.maxLeaveDaysPerRequest ? `${selectedPolicy.maxLeaveDaysPerRequest} days` : 'No cap'}</strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: 'var(--text-muted)' }}>Sandwich Policy</span>
+                          <strong>{selectedPolicy.sandwichPolicyEnabled ? 'Enabled' : 'Disabled'}</strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: 'var(--text-muted)' }}>Holidays Counted</span>
+                          <strong>{selectedPolicy.holidayIncludedInLeave ? 'Yes' : 'Excluded'}</strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: 'var(--text-muted)' }}>Weekends Counted</span>
+                          <strong>{selectedPolicy.weekendIncludedInLeave ? 'Yes' : 'Excluded'}</strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: 'var(--text-muted)' }}>Supporting Document</span>
+                          <strong>{selectedPolicy.documentRequired ? 'Required' : 'Optional'}</strong>
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: '12px', color: '#b91c1c' }}>
+                        No active policy is configured for this leave type. Ask HR to activate a policy before applying.
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div style={{ textAlign: 'center', padding: '18px 8px', color: 'var(--text-muted)', fontSize: '13px' }}>
+                    <FaInfoCircle size={22} style={{ marginBottom: '8px', color: 'var(--accent-indigo)' }} />
+                    <p style={{ margin: '0 0 12px' }}>
+                      Select a leave type in the form to inspect your exact balance and active HR rules.
+                    </p>
+                    {configuredActivePolicies.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', justifyContent: 'center' }}>
+                        {configuredActivePolicies.map((pol) => (
+                          <button
+                            key={pol.leaveTypeId}
+                            type="button"
+                            className="emp-page-btn"
+                            onClick={() =>
+                              handleFormChange({
+                                target: { name: 'leaveTypeId', value: String(pol.leaveTypeId), type: 'select-one' },
+                              })
+                            }
+                          >
+                            {formatLeaveTypeLabel(pol.leaveTypeName)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </aside>
+          </div>
+
+          {/* My Balance Section */}
+          <div className="emp-table-card" style={{ marginBottom: '22px' }}>
+            <div
+              style={{
+                padding: '14px 18px',
+                borderBottom: '1px solid var(--border-light)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <FaWallet color="var(--accent-indigo)" />
+                <h2 style={{ fontSize: '16px', fontWeight: 700, margin: 0 }}>
+                  My Balance ({balanceSummary?.year || new Date().getFullYear()})
+                </h2>
+              </div>
+              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                Read-only balances computed from active policy & approved requests
+              </span>
+            </div>
+
+            <div className="emp-table-wrap">
+              <table className="emp-table">
+                <thead>
+                  <tr>
+                    <th>Leave Type</th>
+                    <th>Auto-Calc (From Joining)</th>
+                    <th>Entitlement</th>
+                    <th>Carried Balance</th>
+                    <th>Leaves Used</th>
+                    <th>Available Balance</th>
+                    <th>Policy</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(balanceSummary?.balances || []).length > 0 ? (
+                    balanceSummary.balances.map((b) => (
+                      <tr key={b.leaveTypeId} className="emp-row">
+                        <td style={{ fontWeight: 600 }}>{formatLeaveTypeLabel(b.leaveTypeName)}</td>
+                        <td style={{ fontSize: '12px', color: '#0369a1', fontWeight: 600 }}>
+                          {b.autoCalculatedFromJoining != null
+                            ? `${Number(b.autoCalculatedFromJoining).toFixed(2)}d`
+                            : '—'}
+                        </td>
+                        <td>{Number(b.totalAllocated || 0).toFixed(2)}</td>
+                        <td>{Number(b.carriedForward || 0).toFixed(2)}</td>
+                        <td>{Number(b.used || 0).toFixed(2)}</td>
+                        <td style={{ fontWeight: 700, color: 'var(--accent-indigo)' }}>
+                          {Number(b.remaining || 0).toFixed(2)}
+                        </td>
+                        <td>
+                          <span
+                            className="emp-pill"
+                            style={{
+                              background: b.hasActivePolicy ? '#d1fae5' : '#fef3c7',
+                              color: b.hasActivePolicy ? '#065f46' : '#92400e',
+                            }}
+                          >
+                            {b.hasActivePolicy
+                              ? b.allowHalfDay
+                                ? 'Active (Half-Day OK)'
+                                : 'Active'
+                              : 'No Active Policy'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan="7" className="emp-empty">
+                        <div className="emp-empty-inner">
+                          <p>No leave balances initialized for {balanceSummary?.year || new Date().getFullYear()}</p>
+                          <small>Contact HR if your leave balances have not been allocated yet</small>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Summary Cards */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+              gap: '14px',
+              marginBottom: '18px',
+            }}
+          >
+            <div className="stat-card" style={{ padding: '16px', textAlign: 'center' }}>
+              <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)' }}>TOTAL REQUESTS</div>
+              <div style={{ fontSize: '26px', fontWeight: 700, marginTop: '4px' }}>{stats.total}</div>
+            </div>
+            <div className="stat-card" style={{ padding: '16px', textAlign: 'center' }}>
+              <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)' }}>PENDING</div>
+              <div style={{ fontSize: '26px', fontWeight: 700, color: '#f59e0b', marginTop: '4px' }}>{stats.pending}</div>
+            </div>
+            <div className="stat-card" style={{ padding: '16px', textAlign: 'center' }}>
+              <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)' }}>APPROVED</div>
+              <div style={{ fontSize: '26px', fontWeight: 700, color: '#10b981', marginTop: '4px' }}>{stats.approved}</div>
+            </div>
+            <div className="stat-card" style={{ padding: '16px', textAlign: 'center' }}>
+              <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)' }}>REJECTED</div>
+              <div style={{ fontSize: '26px', fontWeight: 700, color: '#ef4444', marginTop: '4px' }}>{stats.rejected}</div>
+            </div>
+          </div>
+
+          {/* My Requests Section with Download My Leave History */}
+          <div className="emp-table-card">
+            <div
+              style={{
+                padding: '14px 18px',
+                borderBottom: '1px solid var(--border-light)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '12px',
+              }}
+            >
+              <div>
+                <h2 style={{ fontSize: '16px', fontWeight: 700, margin: 0 }}>My Requests</h2>
+                <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                  {totalElements} matching request{totalElements === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <div className="emp-search-wrap" style={{ width: '210px' }}>
+                  <FaSearch className="emp-search-icon" size={12} />
+                  <input
+                    className="emp-search-input"
+                    type="text"
+                    placeholder="Search requests..."
+                    value={searchTerm}
+                    onChange={(e) => {
+                      setSearchTerm(e.target.value);
+                      setPage(0);
+                    }}
+                  />
+                  {searchTerm && (
+                    <button className="emp-search-clear" onClick={() => setSearchTerm('')}>
+                      <FaTimes size={11} />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  className="filter-select"
+                  style={{ width: 'auto', minWidth: '155px' }}
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value);
+                    setPage(0);
+                  }}
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="PENDING">Pending Manager</option>
+                  <option value="PENDING_L2">Pending HR</option>
+                  <option value="APPROVED">Approved</option>
+                  <option value="REJECTED">Rejected</option>
+                </select>
+
+                <button
+                  type="button"
+                  className="emp-back-btn"
+                  onClick={() => setActiveSection('calendar')}
+                >
+                  <FaCalendarAlt size={12} /> Calendar
+                </button>
+
+                <button
+                  type="button"
+                  className="emp-add-btn"
+                  onClick={handleDownloadHistory}
+                  disabled={downloading}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <FaDownload size={12} />
+                  {downloading ? 'Downloading...' : 'Download My Leave History'}
+                </button>
+              </div>
+            </div>
+
+            <div className="emp-table-wrap">
+              <table className="emp-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Leave Type</th>
+                    <th>Dates</th>
+                    <th>Days</th>
+                    <th>Balance</th>
+                    <th>Session</th>
+                    <th>Applied On</th>
+                    <th>Last Decision On</th>
+                    <th>Status</th>
+                    <th>Stage / Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedLeaves.length > 0 ? (
+                    paginatedLeaves.map((leave, idx) => {
+                      const badge = getLeaveStatusBadgeStyle(leave.status);
+                      const stageNote =
+                        leave.status === 'REJECTED'
+                          ? leave.rejectionReason || 'Rejected'
+                          : leave.status === 'PENDING'
+                          ? `Step 1/2: Manager (${leave.currentApproverName || 'Assigned Manager'})`
+                          : leave.status === 'PENDING_L2'
+                          ? `Step 2/2: HR (${leave.currentApproverName || 'Assigned HR'})`
+                          : leave.status === 'APPROVED'
+                          ? 'Completed (Manager & HR Approved)'
+                          : leave.reason || '-';
+                      return (
+                        <tr key={leave.leaveId || idx} className="emp-row">
+                          <td className="emp-sno">{safePage * size + idx + 1}</td>
+                          <td>
+                            <span className="emp-pill emp-pill--indigo">
+                              {formatLeaveTypeLabel(leave.leaveType)}
+                            </span>
+                          </td>
+                          <td className="emp-date">
+                            {formatDisplayDate(leave.startDate)} → {formatDisplayDate(leave.endDate || leave.startDate)}
+                          </td>
+                          <td>{leave.totalDays != null ? Number(leave.totalDays).toFixed(2) : '-'}</td>
+                          <td style={{ fontWeight: 600, color: 'var(--accent-indigo)' }}>
+                            {leave.remainingBalance != null ? `${Number(leave.remainingBalance).toFixed(2)}d` : '-'}
+                          </td>
+                          <td>{leave.isHalfDay ? leave.halfDaySession || 'Half Day' : 'Full Day'}</td>
+                          <td className="emp-date">{formatDisplayDate(leave.appliedOn)}</td>
+                          <td className="emp-date">{formatDisplayDate(leave.lastDecisionOn)}</td>
+                          <td>
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '4px 10px',
+                                borderRadius: '20px',
+                                fontSize: '11px',
+                                fontWeight: 600,
+                                background: badge.bg,
+                                color: badge.color,
+                              }}
+                            >
+                              {leave.status === 'APPROVED' && <FaCheckCircle size={10} />}
+                              {leave.status === 'REJECTED' && <FaTimesCircle size={10} />}
+                              {(leave.status === 'PENDING' || leave.status === 'PENDING_L2') && <FaClock size={10} />}
+                              {formatLeaveStatusLabel(leave.status)}
+                            </span>
+                          </td>
+                          <td style={{ maxWidth: '220px', whiteSpace: 'normal', fontSize: '12px', color: '#4a5082' }}>
+                            {stageNote}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
+                    <tr>
+                      <td colSpan="10" className="emp-empty">
+                        <div className="emp-empty-inner">
+                          <span className="emp-empty-icon">📋</span>
+                          <p>No leave requests found</p>
+                          <small>Use the Leave Application form above to submit a request</small>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {totalPages > 1 && (
+              <div className="emp-pagination">
+                <span className="emp-page-info">
+                  Showing {safePage * size + 1}–{Math.min((safePage + 1) * size, totalElements)} of {totalElements} requests
+                </span>
+                <div className="emp-page-controls">
+                  <button
+                    className="emp-page-btn"
+                    disabled={safePage === 0}
+                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  >
+                    ← Prev
+                  </button>
+                  <button
+                    className="emp-page-btn"
+                    disabled={safePage + 1 >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                  >
+                    Next →
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 };
+
 export default LeaveManagement;

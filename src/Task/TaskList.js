@@ -29,6 +29,7 @@ import {
   hydrateMissingSubtasks
 } from './taskScope';
 import TaskModuleNav from './TaskModuleNav';
+import TaskDetailDrawer from './TaskDetailDrawer';
 import { toast } from '../components/Toast';
 import LoadingSpinner from '../components/LoadingSpinner';
 import './TaskModule.css';
@@ -131,7 +132,8 @@ export default function TaskList({ user }) {
 
   const [sortConfig, setSortConfig] = useState({ key: 'id', direction: 'desc' });
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(5);
+  const [drawerTaskId, setDrawerTaskId] = useState(null);
 
   // Sync filters when navigating from TaskModuleNav or TaskDashboard
   useEffect(() => {
@@ -375,7 +377,7 @@ export default function TaskList({ user }) {
     return [1, '...', currentPage - 1, currentPage, currentPage + 1, '...', totalPages];
   };
 
-  const openDetail = (id) => navigate('/TaskDetail', { state: { taskId: id } });
+  const openDetail = (id) => setDrawerTaskId(id);
   const editTask = (task, e) => {
     e.stopPropagation();
     navigate('/CreateTask', { state: { taskToEdit: task, isEditing: true } });
@@ -656,30 +658,24 @@ export default function TaskList({ user }) {
           ) : (
             <>
               <div className="tm-table-scroll">
-                <table className="tm-table tm-table--wide">
+                <table className="tm-table tm-table--medium">
                   <thead>
                     <tr>
-                      <th className="tm-th-sort" onClick={() => toggleSort('id')}>
-                        ID {renderSortIcon('id')}
-                      </th>
                       <th className="tm-th-sort" onClick={() => toggleSort('title')}>
-                        Task Title {renderSortIcon('title')}
+                        Task Name {renderSortIcon('title')}
                       </th>
-                      <th>Assigned By</th>
                       <th>Assigned To</th>
-                      <th>Branch / Dept</th>
                       <th className="tm-th-sort" onClick={() => toggleSort('priority')}>
                         Priority {renderSortIcon('priority')}
                       </th>
-                      <th className="tm-th-sort" onClick={() => toggleSort('status')}>
-                        Status {renderSortIcon('status')}
+                      <th className="tm-th-sort" onClick={() => toggleSort('dueDate')}>
+                        Due Date {renderSortIcon('dueDate')}
                       </th>
                       <th className="tm-th-sort" onClick={() => toggleSort('progress')}>
                         Progress {renderSortIcon('progress')}
                       </th>
-                      <th>Start Date</th>
-                      <th className="tm-th-sort" onClick={() => toggleSort('dueDate')}>
-                        Due Date {renderSortIcon('dueDate')}
+                      <th className="tm-th-sort" onClick={() => toggleSort('status')}>
+                        Status {renderSortIcon('status')}
                       </th>
                       <th className="tm-th-center">Actions</th>
                     </tr>
@@ -696,55 +692,37 @@ export default function TaskList({ user }) {
                       const canEditRow = canUserEditTask(t, currentUser, scopedEmployees);
                       return (
                         <tr key={t.id} className="tm-tr-clickable" onClick={() => openDetail(t.id)}>
-                          <td style={{ whiteSpace: 'nowrap' }}>
-                            <span className="tm-id-badge">
-                              T-{String(t.id).padStart(3, '0')}
-                            </span>
-                            {isSub && (
-                              <div className="tm-cell-sub" style={{ marginTop: 2 }}>
-                                Sub of #T-{String(t.parentTaskId || t.parentId).padStart(3, '0')}
-                              </div>
-                            )}
-                          </td>
                           <td>
-                            <div className="tm-cell-title" title={t.title}>
-                              {t.title}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span className="tm-id-badge">T-{String(t.id).padStart(3, '0')}</span>
+                              <div className="tm-cell-title" title={t.title}>
+                                {t.title}
+                              </div>
                             </div>
-                            <div className="tm-cell-sub" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                              {t.effort && <span>Est: {t.effort}</span>}
+                            <div className="tm-cell-sub" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 2 }}>
+                              <span>{bName} · {dName}</span>
+                              {isSub && <span>· Sub of #T-{String(t.parentTaskId || t.parentId).padStart(3, '0')}</span>}
                               {subCount > 0 && (
                                 <span style={{ color: 'var(--tm-primary)', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                                   <FaSitemap size={9} /> {subDone}/{subCount} subtasks
                                 </span>
                               )}
+                              {t.hasApprovedLeaveOverlap && (
+                                <span
+                                  className="tm-status-badge"
+                                  title={t.approvedLeaveOverlapSummary || 'Assignee has approved leave overlapping this task'}
+                                  style={{ background: '#fef3c7', color: '#92400e', fontSize: 11 }}
+                                >
+                                  {t.approvedLeaveOverlapSummary || 'Leave Overlap'}
+                                </span>
+                              )}
                             </div>
-                          </td>
-                          <td style={{ color: 'var(--tm-text-secondary)', whiteSpace: 'nowrap' }}>
-                            {cleanPersonName(t.assignedBy) || '—'}
                           </td>
                           <td style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
                             {cleanPersonName(t.assignedTo) || 'Unassigned'}
                           </td>
-                          <td style={{ whiteSpace: 'nowrap' }}>
-                            <div style={{ fontWeight: 600 }}>{bName}</div>
-                            <div className="tm-cell-sub">{dName}</div>
-                          </td>
                           <td>
                             <PriorityBadge priority={t.priority} />
-                          </td>
-                          <td>
-                            <StatusBadge status={t.status} />
-                          </td>
-                          <td style={{ minWidth: 120 }}>
-                            <div className="tm-progress-row">
-                              <div className="tm-progress-track">
-                                <div className={`tm-progress-fill ${pct >= 100 ? 'tm-progress-fill--done' : ''}`} style={{ width: `${pct}%` }} />
-                              </div>
-                              <span className="tm-progress-pct">{pct}%</span>
-                            </div>
-                          </td>
-                          <td style={{ color: 'var(--tm-text-secondary)', whiteSpace: 'nowrap' }}>
-                            {formatShortDate(t.startDate || t.createdAt)}
                           </td>
                           <td>
                             <span className={`tm-cell-date ${overdue ? 'tm-cell-date--overdue' : ''}`}>
@@ -756,13 +734,24 @@ export default function TaskList({ user }) {
                               </span>
                             )}
                           </td>
+                          <td style={{ minWidth: 120 }}>
+                            <div className="tm-progress-row">
+                              <div className="tm-progress-track">
+                                <div className={`tm-progress-fill ${pct >= 100 ? 'tm-progress-fill--done' : ''}`} style={{ width: `${pct}%` }} />
+                              </div>
+                              <span className="tm-progress-pct">{pct}%</span>
+                            </div>
+                          </td>
+                          <td>
+                            <StatusBadge status={t.status} />
+                          </td>
                           <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
                             <div style={{ display: 'inline-flex', gap: 6 }}>
                               <button
                                 type="button"
                                 className="tm-icon-action tm-icon-action--primary"
                                 onClick={e => { e.stopPropagation(); openDetail(t.id); }}
-                                title="Open Task Workspace"
+                                title="View task details"
                               >
                                 <FaEye size={12} />
                               </button>
@@ -796,6 +785,7 @@ export default function TaskList({ user }) {
                     value={pageSize}
                     onChange={e => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
                   >
+                    <option value={5}>5 / page</option>
                     <option value={10}>10 / page</option>
                     <option value={20}>20 / page</option>
                     <option value={50}>50 / page</option>
@@ -883,6 +873,15 @@ export default function TaskList({ user }) {
                         <div className="tm-kanban-card-org">
                           {getTaskBranchName(t)} · {getTaskDeptName(t)}
                         </div>
+                        {t.hasApprovedLeaveOverlap && (
+                          <div
+                            className="tm-status-badge"
+                            title={t.approvedLeaveOverlapSummary || 'Assignee has approved leave overlapping this task'}
+                            style={{ background: '#fef3c7', color: '#92400e', fontSize: 11, marginBottom: 6 }}
+                          >
+                            {t.approvedLeaveOverlapSummary || 'Leave Overlap'}
+                          </div>
+                        )}
                         {pct > 0 && (
                           <div style={{ marginBottom: 10 }}>
                             <div className="tm-progress-row">
@@ -918,6 +917,19 @@ export default function TaskList({ user }) {
             );
           })}
         </div>
+      )}
+
+      {drawerTaskId && (
+        <TaskDetailDrawer
+          taskId={drawerTaskId}
+          user={currentUser}
+          onClose={() => setDrawerTaskId(null)}
+          onOpenFullPage={(id) => {
+            setDrawerTaskId(null);
+            navigate('/TaskDetail', { state: { taskId: id } });
+          }}
+          onTaskUpdated={fetchTasks}
+        />
       )}
     </div>
   );

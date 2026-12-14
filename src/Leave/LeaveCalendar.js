@@ -1,260 +1,228 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import FullCalendar from '@fullcalendar/react';
+import dayGridPlugin from '@fullcalendar/daygrid';
+import interactionPlugin from '@fullcalendar/interaction';
+import { FaCalendarAlt, FaCheckCircle, FaSpinner } from 'react-icons/fa';
+import axios from 'axios';
+import { toast } from '../components/Toast';
+import LoadingSpinner from '../components/LoadingSpinner';
+import {
+  LEAVE_API,
+  getLeaveAuthHeaders,
+  unwrapApiData,
+  extractApiErrorMessage,
+  formatLeaveStatusLabel,
+  formatLeaveTypeLabel,
+  toDateOnlyString,
+} from './leaveApi';
+import { getRosterAssignments, getShiftSystemSettings } from '../utils/rosterUtils';
+import { findMatchingHolidayForEmployee, isDateWeeklyOffForEmployee } from '../utils/calendarPolicyUtils';
 
-import React, { useState, useEffect } from "react";
-import FullCalendar from "@fullcalendar/react";
-import dayGridPlugin from "@fullcalendar/daygrid";
-import interactionPlugin from "@fullcalendar/interaction";
-import { FaTimes, FaCalendarAlt, FaCheckCircle, FaSpinner } from "react-icons/fa";
-import axios from "axios";
-import { API_ENDPOINTS, STORAGE_KEYS } from "../config/api.config";
-import { toast } from "../components/Toast";
-import LoadingSpinner from "../components/LoadingSpinner";
+const dateOnly = (d) => toDateOnlyString(d);
 
-const records = (body) => {
-  if (Number(body?.status) >= 400) throw new Error(body.message || 'Request failed');
-  const data = body?.response ?? body?.data ?? body;
-  if (Array.isArray(data)) return data;
-  if (Array.isArray(data?.content)) return data.content;
-  throw new Error('Unexpected API response');
-};
-const auth = () => ({ Authorization: `Bearer ${localStorage.getItem(STORAGE_KEYS.JWT_TOKEN)}` });
-const dateOnly = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-const fetchLeaveRequests = async (year, month) => {
-  const { data } = await axios.get(API_ENDPOINTS.LEAVE_CALENDAR || API_ENDPOINTS.APPLY_LEAVE.replace(/apply$/, 'calendar'), {
-    headers: auth(), params: { startDate: dateOnly(new Date(year,month,1)), endDate: dateOnly(new Date(year,month+1,0)) }
-  });
-  return records(data);
-};
-const submitLeaveRequest = async data => {
-  const { data: result } = await axios.post(API_ENDPOINTS.APPLY_LEAVE, {
-    leaveTypeId: Number(data.leaveType), startDate: data.startDate, endDate: data.endDate,
-    isHalfDay: false, halfDaySession: null, reason: data.reason.trim()
-  }, { headers: auth() });
-  if (Number(result?.status) >= 400) throw new Error(result.message || 'Application failed');
-};
-const LeaveCalendar = () => {
+const LeaveCalendar = ({ user }) => {
   const [currentDate, setCurrentDate] = useState(new Date());
   const [events, setEvents] = useState([]);
-  const [leaveTypes, setLeaveTypes] = useState([]);
-  const leaveBalances = Object.fromEntries(leaveTypes.map(t => [t.name, "—"]));
+  const [applicablePolicies, setApplicablePolicies] = useState([]);
+  const [balanceSummary, setBalanceSummary] = useState(null);
   const [loading, setLoading] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
-  const [selectedStartDate, setSelectedStartDate] = useState("");
-  const [selectedEndDate, setSelectedEndDate] = useState("");
-  const [formData, setFormData] = useState({ leaveType: "", reason: "" });
+  const [selectedStartDate, setSelectedStartDate] = useState('');
+  const [selectedEndDate, setSelectedEndDate] = useState('');
+  const [formData, setFormData] = useState({
+    leaveTypeId: '',
+    isHalfDay: false,
+    halfDaySession: 'MORNING',
+    reason: '',
+  });
+  const [modalError, setModalError] = useState('');
 
-  let currentUser = {};
-  try {
-    currentUser = JSON.parse(localStorage.getItem(STORAGE_KEYS.USER_DATA) || localStorage.getItem("user") || "{}");
-  } catch {}
-  const employeeId = localStorage.getItem(STORAGE_KEYS.EMPLOYEE_ID) || currentUser.id || currentUser.employeeId;
-  const employeeName = currentUser.name || currentUser.fullName || localStorage.getItem(STORAGE_KEYS.USERNAME) || "Current User";
-
-  useEffect(() => {
-    loadCalendarData();
-  }, [currentDate]);
-
-  const loadCalendarData = async () => {
+  const loadCalendarData = useCallback(async () => {
     setInitialLoading(true);
     try {
-      const [requests, types] = await Promise.all([
-        fetchLeaveRequests(currentDate.getFullYear(), currentDate.getMonth()),
-        axios.get(API_ENDPOINTS.LEAVE_TYPES, { headers: auth(), params: { flag: 0 } }).then(r => records(r.data)),
+      const headers = getLeaveAuthHeaders();
+      const start = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
+      const end = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0);
+
+      const [eventsRes, polRes, balRes, holRes] = await Promise.all([
+        axios.get(LEAVE_API.CALENDAR_EVENTS, {
+          headers,
+          params: { startDate: dateOnly(start), endDate: dateOnly(end) },
+        }),
+        axios.get(LEAVE_API.APPLICABLE_POLICIES, { headers }),
+        axios.get(LEAVE_API.MY_BALANCES, { headers }),
+        axios.get(LEAVE_API.GET_ALL_HOLIDAYS, { headers }).catch(() => ({ data: { response: [] } })),
       ]);
-      setLeaveTypes(types.filter(t => t.isActive === true && t.maxDaysPerYear != null));
-      const calendarEvents = requests.map((req) => ({
-        id: req.id,
-        title: `${(req.employeeName || req.employee?.name || "Employee")} - ${(req.leaveType?.name || req.leaveTypeName || req.leaveType || "Leave")}`,
-        start: req.startDate,
-        end: dateOnly(new Date(Number(req.endDate.slice(0,4)), Number(req.endDate.slice(5,7))-1, Number(req.endDate.slice(8,10))+1)),
-        color: getLeaveColor((req.leaveType?.name || req.leaveTypeName || req.leaveType || "Leave")),
-        extendedProps: {
-          type: (req.leaveType?.name || req.leaveTypeName || req.leaveType || "Leave"),
-          status: req.status,
-          employee: (req.employeeName || req.employee?.name || "Employee"),
-          reason: req.reason,
-        },
-      }));
-      setEvents(calendarEvents);
+
+      const [attPolicyRes] = await Promise.allSettled([
+        axios.get(LEAVE_API.GET_ACTIVE_POLICY, { headers }),
+      ]);
+      const activePolicy = attPolicyRes.status === 'fulfilled' && attPolicyRes.value?.data
+        ? unwrapApiData(attPolicyRes.value.data)
+        : null;
+
+      const requests = unwrapApiData(eventsRes.data) || [];
+      const policies = unwrapApiData(polRes.data) || [];
+      const bal = unwrapApiData(balRes.data) || null;
+      const holidays = unwrapApiData(holRes.data) || [];
+
+      setApplicablePolicies(Array.isArray(policies) ? policies : []);
+      setBalanceSummary(bal);
+
+      const leaveEvents = (Array.isArray(requests) ? requests : []).map((req) => {
+        const endParts = toDateOnlyString(req.endDate || req.startDate).split('-').map(Number);
+        const exclusiveEnd = new Date(endParts[0], endParts[1] - 1, endParts[2] + 1);
+        const st = String(req.status || '').toUpperCase();
+        return {
+          id: `leave-${req.leaveId}`,
+          title: `${req.employeeName || 'Employee'} - ${formatLeaveTypeLabel(req.leaveType)} (${formatLeaveStatusLabel(
+            req.status
+          )})`,
+          start: toDateOnlyString(req.startDate),
+          end: dateOnly(exclusiveEnd),
+          color:
+            st === 'APPROVED'
+              ? '#1d4ed8'
+              : st === 'REJECTED'
+              ? '#b91c1c'
+              : '#eab308',
+        };
+      });
+
+      const holidayEvents = (Array.isArray(holidays) ? holidays : [])
+        .filter((h) => h && findMatchingHolidayForEmployee({ dateStr: toDateOnlyString(h.date), holidays: [h], employee: user }))
+        .map((h) => ({
+          id: `holiday-${h.id}`,
+          title: `Holiday: ${h.name}`,
+          start: toDateOnlyString(h.date),
+          allDay: true,
+          color: '#6d28d9',
+        }));
+
+      const weeklyOffEvents = [];
+      const rosterMap = getRosterAssignments();
+      const shiftSys = getShiftSystemSettings();
+      const empId = user?.employeeId || user?.id || '';
+      const totalDaysInMonth = end.getDate();
+      for (let d = 1; d <= totalDaysInMonth; d += 1) {
+        const ds = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        if (isDateWeeklyOffForEmployee({ dateStr: ds, employeeId: empId, employee: user, rosterMap, activePolicy, shiftSystemSettings: shiftSys })) {
+          weeklyOffEvents.push({
+            id: `wo-${ds}`,
+            title: 'Weekly Off',
+            start: ds,
+            allDay: true,
+            color: '#64748b',
+          });
+        }
+      }
+
+      setEvents([...weeklyOffEvents, ...holidayEvents, ...leaveEvents]);
     } catch (error) {
-      toast.error("Error", "Failed to load calendar data");
+      toast.error('Error', extractApiErrorMessage(error, 'Failed to load calendar data'));
     } finally {
       setInitialLoading(false);
     }
-  };
+  }, [currentDate, user]);
 
-  const getLeaveColor = (type) => {
-    switch (type?.toLowerCase()) {
-      case "sick": return "var(--danger)";
-      case "annual": return "var(--success)";
-      case "casual": return "var(--warning)";
-      case "unpaid": return "var(--text-muted)";
-      default: return "var(--info)";
-    }
-  };
+  useEffect(() => {
+    loadCalendarData();
+  }, [loadCalendarData]);
+
+  const selectedPolicy = applicablePolicies.find(
+    (p) => String(p.leaveTypeId) === String(formData.leaveTypeId)
+  );
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!selectedStartDate || !selectedEndDate) {
-      toast.warning("Validation", "Please select start and end dates");
+    setModalError('');
+    if (!formData.leaveTypeId) {
+      setModalError('Leave type is required');
       return;
     }
-    if (new Date(selectedEndDate) < new Date(selectedStartDate)) {
-      toast.warning("Invalid dates", "End date cannot be before start date");
+    if (!selectedPolicy?.hasActivePolicy) {
+      setModalError('No active policy is configured for the selected leave type');
       return;
     }
+    if (!selectedStartDate || (!formData.isHalfDay && !selectedEndDate)) {
+      setModalError('Please select start and end dates');
+      return;
+    }
+    const endDate = formData.isHalfDay ? selectedStartDate : selectedEndDate;
+    if (endDate < selectedStartDate) {
+      setModalError('End date cannot be before start date');
+      return;
+    }
+
     setLoading(true);
     try {
-      await submitLeaveRequest({
-        employeeId,
-        leaveType: formData.leaveType,
-        startDate: selectedStartDate,
-        endDate: selectedEndDate,
-        reason: formData.reason,
-      });
-      toast.success("Success", "Leave request submitted");
+      const res = await axios.post(
+        LEAVE_API.APPLY_LEAVE,
+        {
+          leaveTypeId: Number(formData.leaveTypeId),
+          startDate: selectedStartDate,
+          endDate,
+          isHalfDay: Boolean(formData.isHalfDay && selectedPolicy.allowHalfDay),
+          halfDaySession: formData.isHalfDay && selectedPolicy.allowHalfDay ? formData.halfDaySession : null,
+          reason: formData.reason.trim(),
+        },
+        { headers: getLeaveAuthHeaders() }
+      );
+      const msg = res.data?.message || unwrapApiData(res.data) || 'Leave request submitted';
+      toast.success('Success', typeof msg === 'string' ? msg : 'Leave request submitted');
+      window.dispatchEvent(new Event('hrms_leave_updated'));
       await loadCalendarData();
       setShowModal(false);
-      // Reset form
-      setSelectedStartDate("");
-      setSelectedEndDate("");
-      setFormData({ leaveType: "", reason: "" });
+      setSelectedStartDate('');
+      setSelectedEndDate('');
+      setFormData({ leaveTypeId: '', isHalfDay: false, halfDaySession: 'MORNING', reason: '' });
     } catch (error) {
-      toast.error("Error", "Failed to submit leave request");
+      const msg = extractApiErrorMessage(error, 'Failed to submit leave request');
+      setModalError(msg);
+      toast.error('Application Error', msg);
     } finally {
       setLoading(false);
     }
   };
 
-  const changeMonth = (delta) => {
-    const newDate = new Date(currentDate.getFullYear(), currentDate.getMonth() + delta, 1);
-    setCurrentDate(newDate);
-  };
-
-  const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
-  // FullCalendar custom styling using CSS variables (complements global.css)
-  const calendarStyles = `
-    .fc {
-      font-family: 'DM Sans', sans-serif;
-    }
-    .fc-toolbar-title {
-      font-family: 'Sora', sans-serif;
-      font-size: 1.3rem;
-      font-weight: 700;
-      color: var(--text-primary);
-    }
-    .fc-button-primary {
-      background: linear-gradient(135deg, var(--accent-indigo), var(--accent-indigo-light)) !important;
-      border: none !important;
-      box-shadow: 0 2px 8px rgba(99,102,241,0.3);
-      border-radius: 10px !important;
-      font-weight: 500 !important;
-      text-transform: capitalize;
-      transition: all 0.2s;
-    }
-    .fc-button-primary:hover {
-      transform: translateY(-1px);
-      box-shadow: 0 4px 12px rgba(99,102,241,0.4);
-    }
-    .fc-daygrid-day {
-      transition: background 0.2s;
-    }
-    .fc-daygrid-day:hover {
-      background: var(--bg-surface);
-      cursor: pointer;
-    }
-    .fc-day-today {
-      background: var(--accent-indigo-pale) !important;
-    }
-    .fc-daygrid-day-number {
-      font-size: 14px;
-      font-weight: 500;
-      color: var(--text-secondary);
-    }
-    .fc-day-other .fc-daygrid-day-number {
-      color: var(--text-muted);
-    }
-    .fc-event {
-      border-radius: 8px !important;
-      border: none !important;
-      padding: 2px 6px !important;
-      font-size: 11px !important;
-      font-weight: 500 !important;
-      cursor: pointer;
-      transition: transform 0.1s;
-    }
-    .fc-event:hover {
-      transform: scale(1.02);
-      filter: brightness(0.95);
-    }
-    .fc-col-header-cell {
-      background: var(--bg-surface);
-      padding: 8px 0;
-    }
-    .fc-col-header-cell-cushion {
-      font-size: 12px;
-      font-weight: 700;
-      color: var(--accent-indigo);
-      text-transform: uppercase;
-    }
-    .fc-scrollgrid {
-      border-radius: 20px;
-      overflow: hidden;
-      border: 1px solid var(--border-light);
-    }
-    @media (max-width: 768px) {
-      .fc-toolbar {
-        flex-direction: column;
-        gap: 10px;
-      }
-    }
-  `;
-
   if (initialLoading) return <LoadingSpinner message="Loading calendar..." />;
 
   return (
     <div className="container mt-3">
-      <style>{calendarStyles}</style>
       <div className="emp-root">
-        {/* Header */}
-        <div className="emp-header">
-          <div className="emp-header-left">
-            <div>
-              <h1 className="emp-title">Leave Calendar</h1>
-              <p className="emp-subtitle">Manage and track employee leaves</p>
-            </div>
+        <div className="emp-header" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+          <div>
+            <h1 className="emp-title">Leave Calendar</h1>
+            <p className="emp-subtitle">Role-scoped leaves & public holidays</p>
           </div>
-          <div className="d-flex gap-2">
-            <button className="emp-add-btn" onClick={() => setShowModal(true)}>
-              <FaCalendarAlt size={12} /> Apply Leave
-            </button>
-          </div>
+          <button
+            className="emp-add-btn"
+            onClick={() => {
+              setModalError('');
+              setShowModal(true);
+            }}
+          >
+            <FaCalendarAlt size={12} /> Apply Leave
+          </button>
         </div>
 
-        {/* Leave Balance Cards */}
+        {/* Real Leave Balance Cards */}
         <div className="summary-grid">
-          {Object.entries(leaveBalances).map(([type, balance]) => (
-            <div key={type} className="stat-card" style={{ textAlign: "center" }}>
-              <div className="stat-label">{type} Leave</div>
-              <div className="stat-value" style={{ color: "var(--accent-indigo)" }}>{balance}</div>
-              <div className="stat-trend">Balance unavailable</div>
+          {(balanceSummary?.balances || []).map((b) => (
+            <div key={b.leaveTypeId} className="stat-card" style={{ textAlign: 'center' }}>
+              <div className="stat-label">{formatLeaveTypeLabel(b.leaveTypeName)}</div>
+              <div className="stat-value" style={{ color: 'var(--accent-indigo)' }}>
+                {Number(b.remaining || 0).toFixed(2)}
+              </div>
+              <div className="stat-trend">
+                Used {Number(b.used || 0).toFixed(2)} / {Number(b.totalAllocated || 0).toFixed(2)}
+              </div>
             </div>
           ))}
         </div>
 
-        {/* Legend */}
-        <div className="emp-table-card" style={{ marginBottom: "20px", padding: "12px 20px", display: "flex", gap: "20px", flexWrap: "wrap", justifyContent: "center" }}>
-          <div className="d-flex align-items-center gap-2"><span style={{ width: "12px", height: "12px", background: "var(--danger)", borderRadius: "2px" }}></span><span style={{ fontSize: "12px" }}>Sick</span></div>
-          <div className="d-flex align-items-center gap-2"><span style={{ width: "12px", height: "12px", background: "var(--success)", borderRadius: "2px" }}></span><span style={{ fontSize: "12px" }}>Annual</span></div>
-          <div className="d-flex align-items-center gap-2"><span style={{ width: "12px", height: "12px", background: "var(--warning)", borderRadius: "2px" }}></span><span style={{ fontSize: "12px" }}>Casual</span></div>
-          <div className="d-flex align-items-center gap-2"><span style={{ width: "12px", height: "12px", background: "var(--info)", borderRadius: "2px" }}></span><span style={{ fontSize: "12px" }}>Holiday</span></div>
-          <div className="d-flex align-items-center gap-2"><span style={{ width: "12px", height: "12px", background: "#d1fae5", borderRadius: "2px" }}></span><span style={{ fontSize: "12px" }}>Approved</span></div>
-          <div className="d-flex align-items-center gap-2"><span style={{ width: "12px", height: "12px", background: "#fef3c7", borderRadius: "2px" }}></span><span style={{ fontSize: "12px" }}>Pending</span></div>
-        </div>
-
-        {/* Calendar Card – no dateClick or eventClick handlers */}
-        <div className="emp-table-card" style={{ padding: "16px" }}>
+        <div className="emp-table-card" style={{ padding: '16px' }}>
           <FullCalendar
             plugins={[dayGridPlugin, interactionPlugin]}
             key={`${currentDate.getFullYear()}-${currentDate.getMonth()}`}
@@ -267,42 +235,74 @@ const LeaveCalendar = () => {
           />
         </div>
 
-        {/* Pagination */}
-        <div className="emp-pagination" style={{ marginTop: "20px" }}>
+        <div className="emp-pagination" style={{ marginTop: '20px' }}>
           <div className="emp-page-info">
-            Showing {monthNames[currentDate.getMonth()]} {currentDate.getFullYear()}
+            {currentDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
           </div>
           <div className="emp-page-controls">
-            <button className="emp-page-btn" onClick={() => changeMonth(-1)}>« Prev</button>
-            <button className="emp-page-btn" onClick={() => setCurrentDate(new Date())}>Today</button>
-            <button className="emp-page-btn" onClick={() => changeMonth(1)}>Next »</button>
+            <button
+              className="emp-page-btn"
+              onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1))}
+            >
+              « Prev
+            </button>
+            <button className="emp-page-btn" onClick={() => setCurrentDate(new Date())}>
+              Today
+            </button>
+            <button
+              className="emp-page-btn"
+              onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1))}
+            >
+              Next »
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Modal – only for adding leave, triggered by Apply Leave button */}
       {showModal && (
         <div className="emp-modal-overlay" onClick={() => setShowModal(false)}>
-          <div className="emp-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "500px" }}>
-            <div className="emp-modal-icon" style={{ background: "var(--accent-indigo-pale)", color: "var(--accent-indigo)" }}>
-              <FaCalendarAlt size={24} />
+          <div className="emp-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+            <div className="emp-modal-icon" style={{ background: 'var(--accent-indigo-pale)', color: 'var(--accent-indigo)' }}>
+              <FaCalendarAlt size={22} />
             </div>
             <h3 className="emp-modal-title">Apply for Leave</h3>
-            <div className="emp-modal-body" style={{ textAlign: "left" }}>
-              <p><strong>👤 Employee:</strong> {employeeName}</p>
+            <div className="emp-modal-body" style={{ textAlign: 'left' }}>
+              <p style={{ fontSize: '13px', marginBottom: '10px' }}>
+                <strong>Reporting Manager:</strong> {balanceSummary?.reportingManagerName || 'Not Assigned'}
+              </p>
+              {modalError && (
+                <div style={{ background: '#fee2e2', color: '#b91c1c', padding: '8px 12px', borderRadius: '8px', fontSize: '12px', marginBottom: '10px' }}>
+                  {modalError}
+                </div>
+              )}
               <form onSubmit={handleSubmit}>
-                <div className="emp-field" style={{ marginBottom: "12px" }}>
+                <div className="emp-field" style={{ marginBottom: '12px' }}>
                   <label>Leave Type *</label>
                   <select
-                    value={formData.leaveType}
-                    onChange={(e) => setFormData({ ...formData, leaveType: e.target.value })}
+                    value={formData.leaveTypeId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const pol = applicablePolicies.find((p) => String(p.leaveTypeId) === String(nextId));
+                      setFormData((prev) => ({
+                        ...prev,
+                        leaveTypeId: nextId,
+                        isHalfDay: pol?.allowHalfDay ? prev.isHalfDay : false,
+                      }));
+                    }}
                     required
                   >
                     <option value="">Select leave type</option>
-                    {leaveTypes.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                    {applicablePolicies
+                      .filter((p) => p.leaveTypeActive)
+                      .map((p) => (
+                        <option key={p.leaveTypeId} value={p.leaveTypeId} disabled={!p.hasActivePolicy}>
+                          {formatLeaveTypeLabel(p.leaveTypeName)}
+                          {p.hasActivePolicy ? '' : ' — No active policy'}
+                        </option>
+                      ))}
                   </select>
                 </div>
-                <div className="emp-field" style={{ marginBottom: "12px" }}>
+                <div className="emp-field" style={{ marginBottom: '12px' }}>
                   <label>Start Date *</label>
                   <input
                     type="date"
@@ -311,31 +311,60 @@ const LeaveCalendar = () => {
                     required
                   />
                 </div>
-                <div className="emp-field" style={{ marginBottom: "12px" }}>
+                <div className="emp-field" style={{ marginBottom: '12px' }}>
                   <label>End Date *</label>
                   <input
                     type="date"
-                    value={selectedEndDate}
+                    value={formData.isHalfDay ? selectedStartDate : selectedEndDate}
                     onChange={(e) => setSelectedEndDate(e.target.value)}
-                    required
+                    disabled={formData.isHalfDay}
+                    required={!formData.isHalfDay}
                   />
                 </div>
-                <div className="emp-field" style={{ marginBottom: "12px" }}>
-                  <label>Reason (optional)</label>
+                <div className="emp-field" style={{ marginBottom: '12px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <input
+                      type="checkbox"
+                      checked={formData.isHalfDay}
+                      disabled={!selectedPolicy?.allowHalfDay}
+                      onChange={(e) => setFormData((prev) => ({ ...prev, isHalfDay: e.target.checked }))}
+                    />
+                    Half Day Leave
+                  </label>
+                </div>
+                {formData.isHalfDay && selectedPolicy?.allowHalfDay && (
+                  <div className="emp-field" style={{ marginBottom: '12px' }}>
+                    <label>Half-Day Session</label>
+                    <select
+                      value={formData.halfDaySession}
+                      onChange={(e) => setFormData((prev) => ({ ...prev, halfDaySession: e.target.value }))}
+                    >
+                      <option value="MORNING">Morning</option>
+                      <option value="AFTERNOON">Afternoon</option>
+                    </select>
+                  </div>
+                )}
+                <div className="emp-field" style={{ marginBottom: '12px' }}>
+                  <label>Reason *</label>
                   <textarea
                     rows="3"
                     value={formData.reason}
-                    onChange={(e) => setFormData({ ...formData, reason: e.target.value })}
-                    placeholder="Brief reason..."
+                    onChange={(e) => setFormData((prev) => ({ ...prev, reason: e.target.value }))}
+                    placeholder="Reason for leave..."
+                    required
                   />
                 </div>
-                <div className="emp-modal-actions" style={{ marginTop: "20px" }}>
+                <div className="emp-modal-actions" style={{ marginTop: '16px' }}>
                   <button type="button" className="emp-modal-cancel" onClick={() => setShowModal(false)}>
                     Cancel
                   </button>
-                  <button type="submit" className="emp-modal-confirm" disabled={loading}>
+                  <button
+                    type="submit"
+                    className="emp-modal-confirm"
+                    disabled={loading || (selectedPolicy && !selectedPolicy.hasActivePolicy)}
+                  >
                     {loading ? <FaSpinner className="fa-spin" /> : <FaCheckCircle />}
-                    {loading ? " Submitting..." : " Submit Request"}
+                    {loading ? ' Submitting...' : ' Submit Request'}
                   </button>
                 </div>
               </form>

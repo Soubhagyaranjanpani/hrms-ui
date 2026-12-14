@@ -18,6 +18,8 @@ import AttendanceSummary from './AttendanceSummary';
 import AttendanceDashboard from './AttendanceDashboard';
 import MyAttendance from './Attendance';
 import AttendancePolicy from './AttendancePolicy';
+import AttendanceReport from './AttendanceReport';
+import { isDateWeeklyOffForEmployee, resolveCalendarDayStatus } from '../utils/calendarPolicyUtils';
 import RosterManagement from './RosterManagement';
 import { API_ENDPOINTS } from '../config/api.config';
 
@@ -844,5 +846,495 @@ describe('Enterprise Attendance Integration & Zero-Dummy Verification', () => {
         expect(screen.getByText(/Shift:\s*Late Shift/i)).toBeInTheDocument();
       });
     }
+  });
+
+  test('AttendanceReport restricts Employee, gates report behind step-wise Branch -> Department -> View Report filters, and loads backend data', async () => {
+    axios.get.mockImplementation((url, config) => {
+      if (url.includes('/branches/list')) {
+        return Promise.resolve({
+          data: {
+            response: [
+              { id: 1, name: 'Head Office', code: 'HO' },
+              { id: 2, name: 'Mumbai Branch', code: 'MUM' }
+            ]
+          }
+        });
+      }
+      if (url.includes('/departments/list')) {
+        return Promise.resolve({
+          data: {
+            response: [
+              { id: 10, name: 'Engineering', branchId: 1, branchName: 'Head Office' },
+              { id: 20, name: 'Operations', branchId: 2, branchName: 'Mumbai Branch' }
+            ]
+          }
+        });
+      }
+      if (url.includes('/attendance/all')) {
+        const allRows = [
+          {
+            id: 1,
+            employeeId: 201,
+            employeeCode: 'EMP201',
+            employeeName: 'Neha Verma',
+            departmentId: 10,
+            departmentName: 'Engineering',
+            branchId: 1,
+            branchName: 'Head Office',
+            date: '2026-12-09',
+            checkIn: '09:25:00',
+            checkOut: '18:10:00',
+            workingHours: 8.75,
+            overtimeHours: 0,
+            status: 'PRESENT',
+            isLate: true,
+            lateMinutes: 25,
+            lateBy: '25 min'
+          },
+          {
+            id: 2,
+            employeeId: 202,
+            employeeCode: 'EMP202',
+            employeeName: 'Rohan Das',
+            departmentId: 20,
+            departmentName: 'Operations',
+            branchId: 2,
+            branchName: 'Mumbai Branch',
+            date: '2026-12-09',
+            checkIn: '08:55:00',
+            checkOut: '18:00:00',
+            workingHours: 9.0,
+            overtimeHours: 1.0,
+            status: 'PRESENT',
+            isLate: false,
+            lateMinutes: 0,
+            lateBy: 'On Time'
+          },
+          {
+            id: null,
+            employeeId: 203,
+            employeeCode: 'EMP203',
+            employeeName: 'Kiran Rao',
+            departmentId: 10,
+            departmentName: 'Engineering',
+            branchId: 1,
+            branchName: 'Head Office',
+            date: '2026-12-09',
+            checkIn: null,
+            checkOut: null,
+            workingHours: 0,
+            overtimeHours: 0,
+            status: 'HOLIDAY',
+            holidayName: 'Foundation Day',
+            isLate: false,
+            lateMinutes: 0,
+            lateBy: null
+          }
+        ];
+        const branchIdParam = config?.params?.branchId;
+        const deptIdParam = config?.params?.departmentId;
+        const filtered = allRows.filter((r) => {
+          if (branchIdParam && Number(r.branchId) !== Number(branchIdParam)) return false;
+          if (deptIdParam && Number(r.departmentId) !== Number(deptIdParam)) return false;
+          return true;
+        });
+        return Promise.resolve({ data: { response: filtered } });
+      }
+      return Promise.resolve({ data: { response: [] } });
+    });
+
+    // 1. Regular Employee -> Access Restricted
+    localStorage.setItem('role', 'Employee');
+    const { unmount: unmountEmp } = render(<AttendanceReport user={{ ...testUser, roleName: 'Employee' }} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Access Restricted/i)).toBeInTheDocument();
+    });
+    unmountEmp();
+
+    // 2. Admin -> Step-wise gate: does NOT call /attendance/all until branch + View Report are chosen
+    localStorage.setItem('role', 'Admin');
+    render(<AttendanceReport user={{ ...testUser, roleName: 'Admin' }} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Mumbai Branch/i })).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Select Filters Step by Step to View Attendance Report/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Department/i)).toBeDisabled();
+    expect(screen.getByRole('button', { name: /View Report/i })).toBeDisabled();
+    expect(axios.get.mock.calls.some(([u]) => u.includes('/attendance/all'))).toBe(false);
+
+    // Step 1: Select Mumbai Branch -> unlocks Step 2 with only Mumbai's department (Operations)
+    fireEvent.click(screen.getByRole('button', { name: /Mumbai Branch/i }));
+    const deptSelect = screen.getByLabelText(/Department/i);
+    expect(deptSelect).not.toBeDisabled();
+    expect(deptSelect.textContent).toContain('Operations');
+    expect(deptSelect.textContent).not.toContain('Engineering');
+
+    // Step 2: Select Department -> Step 3: Click View Report
+    fireEvent.change(deptSelect, { target: { value: '20' } });
+    const viewBtn = screen.getByRole('button', { name: /View Report/i });
+    expect(viewBtn).not.toBeDisabled();
+    fireEvent.click(viewBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Rohan Das')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Neha Verma')).not.toBeInTheDocument();
+    expect(screen.getByText('08:55 AM')).toBeInTheDocument();
+    expect(screen.getByText('06:00 PM')).toBeInTheDocument();
+    expect(screen.getByText('9.00 hrs')).toBeInTheDocument();
+    expect(screen.getByText('On Time')).toBeInTheDocument();
+
+    // Clear All resets back to gated Step 1
+    fireEvent.click(screen.getByRole('button', { name: /Clear All/i }));
+    expect(screen.getByText(/Select Filters Step by Step to View Attendance Report/i)).toBeInTheDocument();
+
+    // Load All Branches and verify all 4 KPI summary boxes filter the table interactively
+    fireEvent.click(screen.getByRole('button', { name: /All Branches/i }));
+    fireEvent.click(screen.getByRole('button', { name: /View Report/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Neha Verma')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Rohan Das')).toBeInTheDocument();
+
+    // Click Late Arrivals box -> shows only Neha Verma (late)
+    fireEvent.click(screen.getByRole('button', { name: /Late Arrivals/i }));
+    expect(screen.getByText('Neha Verma')).toBeInTheDocument();
+    expect(screen.queryByText('Rohan Das')).not.toBeInTheDocument();
+
+    // Click Checked In / Present box -> shows both Neha Verma and Rohan Das
+    fireEvent.click(screen.getByRole('button', { name: /Checked In \/ Present/i }));
+    expect(screen.getByText('Neha Verma')).toBeInTheDocument();
+    expect(screen.getByText('Rohan Das')).toBeInTheDocument();
+    expect(screen.queryByText('Kiran Rao')).not.toBeInTheDocument();
+
+    // Click Holidays box -> shows Kiran Rao with Holiday (Foundation Day)
+    fireEvent.click(screen.getByRole('button', { name: /Holidays/i }));
+    expect(screen.getByText('Kiran Rao')).toBeInTheDocument();
+    expect(screen.getByText(/Holiday \(Foundation Day\)/i)).toBeInTheDocument();
+    expect(screen.queryByText('Neha Verma')).not.toBeInTheDocument();
+
+    // Click Absent / Not Marked box -> 0 rows match
+    fireEvent.click(screen.getByRole('button', { name: /Absent \/ Not Marked/i }));
+    expect(screen.queryByText('Neha Verma')).not.toBeInTheDocument();
+    expect(screen.queryByText('Rohan Das')).not.toBeInTheDocument();
+    expect(screen.queryByText('Kiran Rao')).not.toBeInTheDocument();
+
+    // Click Total Records box -> restores all rows
+    fireEvent.click(screen.getByRole('button', { name: /Total Records/i }));
+    expect(screen.getByText('Neha Verma')).toBeInTheDocument();
+    expect(screen.getByText('Rohan Das')).toBeInTheDocument();
+    expect(screen.getByText('Kiran Rao')).toBeInTheDocument();
+  });
+
+  test('AttendanceReport merges GET /api/holidays on holiday dates even when attendance status is ABSENT or NOT_MARKED', async () => {
+    const todayStr = getTodayDateYMD();
+    axios.get.mockImplementation((url) => {
+      if (url.includes('/branches/list')) {
+        return Promise.resolve({
+          data: { response: [{ id: 1, name: 'Head Office', code: 'HO' }] }
+        });
+      }
+      if (url.includes('/departments/list')) {
+        return Promise.resolve({
+          data: { response: [{ id: 10, name: 'Engineering', branchId: 1, branchName: 'Head Office' }] }
+        });
+      }
+      if (url.includes('/api/holidays')) {
+        return Promise.resolve({
+          data: {
+            response: [{ id: 5, name: 'Annual Holiday', date: todayStr, isActive: true }]
+          }
+        });
+      }
+      if (url.includes('/attendance/all')) {
+        return Promise.resolve({
+          data: {
+            response: [
+              {
+                id: null,
+                employeeId: 301,
+                employeeCode: 'EMP301',
+                employeeName: 'Sonia Roy',
+                departmentId: 10,
+                departmentName: 'Engineering',
+                branchId: 1,
+                branchName: 'Head Office',
+                date: todayStr,
+                checkIn: null,
+                checkOut: null,
+                workingHours: 0,
+                status: 'ABSENT',
+                isLate: false
+              }
+            ]
+          }
+        });
+      }
+      return Promise.resolve({ data: { response: [] } });
+    });
+
+    localStorage.setItem('role', 'Admin');
+    render(<AttendanceReport user={{ ...testUser, roleName: 'Admin' }} />);
+
+    const branchBtn = await screen.findByRole('button', { name: /Head Office/i });
+    fireEvent.click(branchBtn);
+
+    expect(screen.getByText(/Holiday in selected date range: Annual Holiday/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /View Report/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Sonia Roy')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Official Holiday: Annual Holiday/i)).toBeInTheDocument();
+    expect(screen.getByText(/Holiday \(Annual Holiday\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Holidays/i }));
+    expect(screen.getByText('Sonia Roy')).toBeInTheDocument();
+  });
+
+  test('AttendanceReport shows all dates in multi-day range (e.g. 23-26) with holiday on holiday date and other dates preserved', async () => {
+    axios.get.mockImplementation((url, config) => {
+      if (url.includes('/branches/list')) {
+        return Promise.resolve({
+          data: { response: [{ id: 5, name: 'Bhubaneswar', code: 'BBSR' }] }
+        });
+      }
+      if (url.includes('/departments/list')) {
+        return Promise.resolve({
+          data: { response: [{ id: 50, name: 'HR', branchId: 5, branchName: 'Bhubaneswar' }] }
+        });
+      }
+      if (url.includes('/api/holidays')) {
+        return Promise.resolve({
+          data: {
+            response: [{ id: 25, name: 'Christmas Day', date: '2026-12-25', isActive: true }]
+          }
+        });
+      }
+      if (url.includes('/attendance/all')) {
+        // Simulate older backend returning only 2026-12-25 for range, and roster on ?date=2026-12-23
+        if (config?.params?.date === '2026-12-23') {
+          return Promise.resolve({
+            data: {
+              response: [
+                {
+                  id: null,
+                  employeeId: 335,
+                  employeeCode: 'EMP-STD-335',
+                  employeeName: 'Priya Sharma',
+                  departmentId: 50,
+                  departmentName: 'HR',
+                  branchId: 5,
+                  branchName: 'Bhubaneswar',
+                  date: '2026-12-23',
+                  checkIn: '09:00:00',
+                  checkOut: '18:00:00',
+                  workingHours: 9.0,
+                  status: 'PRESENT',
+                  isLate: false,
+                  lateBy: 'On Time'
+                }
+              ]
+            }
+          });
+        }
+        return Promise.resolve({
+          data: {
+            response: [
+              {
+                id: null,
+                employeeId: 335,
+                employeeCode: 'EMP-STD-335',
+                employeeName: 'Priya Sharma',
+                departmentId: 50,
+                departmentName: 'HR',
+                branchId: 5,
+                branchName: 'Bhubaneswar',
+                date: '2026-12-25',
+                checkIn: null,
+                checkOut: null,
+                workingHours: 0,
+                status: 'HOLIDAY',
+                holidayName: 'Christmas Day',
+                isLate: false
+              }
+            ]
+          }
+        });
+      }
+      return Promise.resolve({ data: { response: [] } });
+    });
+
+    localStorage.setItem('role', 'Admin');
+    render(<AttendanceReport user={{ ...testUser, roleName: 'Admin' }} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Bhubaneswar/i }));
+    fireEvent.change(screen.getByLabelText(/From Date/i), { target: { value: '2026-12-23' } });
+    fireEvent.change(screen.getByLabelText(/To Date/i), { target: { value: '2026-12-26' } });
+    fireEvent.click(screen.getByRole('button', { name: /View Report/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('2026-12-26')).toBeInTheDocument();
+    });
+    expect(screen.getByText('2026-12-25')).toBeInTheDocument();
+    expect(screen.getByText('2026-12-24')).toBeInTheDocument();
+    expect(screen.getByText('2026-12-23')).toBeInTheDocument();
+    expect(screen.getByText(/Holiday \(Christmas Day\)/i)).toBeInTheDocument();
+    expect(screen.getByText('09:00 AM')).toBeInTheDocument();
+  });
+
+  test('MyAttendance renders custom weekly off policy (MON_OFF -> Monday off, Saturday working) and 8 KPI cards', async () => {
+    const today = new Date();
+    const y = today.getFullYear();
+    const m = today.getMonth();
+    const pad = (n) => String(n).padStart(2, '0');
+    const monthStr = `${y}-${pad(m + 1)}`;
+
+    // Find first Monday and first Saturday of the current month
+    let firstMonday = null;
+    let firstSaturday = null;
+    for (let d = 1; d <= 14; d++) {
+      const dt = new Date(y, m, d);
+      if (dt.getDay() === 1 && !firstMonday) firstMonday = d;
+      if (dt.getDay() === 6 && !firstSaturday) firstSaturday = d;
+    }
+
+    axios.get.mockImplementation((url) => {
+      if (url.includes('/policies/attendance/active')) {
+        return Promise.resolve({ data: { response: { id: 1, weeklyOffPolicy: 'MON_OFF', shiftStart: '09:00:00', shiftEnd: '18:00:00' } } });
+      }
+      if (url.includes('/holidays')) {
+        return Promise.resolve({ data: { response: [{ id: 99, name: 'Founder Day', date: `${monthStr}-15` }] } });
+      }
+      if (url.includes('/attendance/dashboard')) {
+        return Promise.resolve({
+          data: {
+            response: [
+              { date: `${monthStr}-${pad(firstSaturday)}`, status: 'PRESENT', checkIn: '09:02:00', checkOut: '18:05:00', workingHours: 9.0 }
+            ]
+          }
+        });
+      }
+      if (url.includes('/attendance/my')) {
+        return Promise.resolve({
+          data: {
+            response: [
+              { date: `${monthStr}-${pad(firstSaturday)}`, status: 'PRESENT', checkIn: '09:02:00', checkOut: '18:05:00', workingHours: 9.0 }
+            ]
+          }
+        });
+      }
+      if (url.includes('/attendance/summary')) {
+        return Promise.resolve({ data: { response: { presentDays: 1, absentDays: 0, leaveDays: 0, halfDays: 0, totalWorkingHours: 9 } } });
+      }
+      return Promise.resolve({ data: { response: [] } });
+    });
+
+    const { container } = render(<MyAttendance user={testUser} />);
+
+    // Verify all 8 KPI cards are rendered
+    expect(await screen.findByText('Working Days')).toBeInTheDocument();
+    expect(screen.getByText('Present Days')).toBeInTheDocument();
+    expect(screen.getByText('Absent Days')).toBeInTheDocument();
+    expect(screen.getByText('Half Days')).toBeInTheDocument();
+    expect(screen.getByText('Leave Days')).toBeInTheDocument();
+    expect(screen.getByText('Weekly Offs')).toBeInTheDocument();
+    expect(screen.getByText('Holidays')).toBeInTheDocument();
+    expect(screen.getByText('Late Arrivals')).toBeInTheDocument();
+
+    const calTab = screen.getByRole('tab', { name: /Attendance Calendar/i });
+    await act(async () => {
+      fireEvent.click(calTab);
+    });
+
+    await waitFor(() => {
+      const mondayCell = Array.from(container.querySelectorAll('.calendar-day')).find(
+        (el) => el.querySelector('.calendar-day-number')?.textContent === String(firstMonday)
+      );
+      expect(mondayCell).toBeTruthy();
+      expect(mondayCell.className).toContain('calendar-day-weekend');
+    });
+
+    const satCell = Array.from(container.querySelectorAll('.calendar-day')).find(
+      (el) => el.querySelector('.calendar-day-number')?.textContent === String(firstSaturday)
+    );
+    expect(satCell).toBeTruthy();
+    expect(satCell.className).not.toContain('calendar-day-weekend');
+  });
+
+  test('calendarPolicyUtils supports rotational weekly offs, preserves holiday punches, and never marks future dates absent', () => {
+    // Roster WO overrides policy
+    const rosterMap = { '10': { '2026-12-16': 'WO' } };
+    expect(isDateWeeklyOffForEmployee({
+      dateStr: '2026-12-16',
+      employeeId: 10,
+      rosterMap,
+      activePolicy: { weeklyOffPolicy: 'SUN_ONLY' },
+    })).toBe(true);
+
+    // Worked on holiday stays PRESENT
+    const workedHoliday = resolveCalendarDayStatus({
+      dateStr: '2026-12-25',
+      todayStr: '2026-12-26',
+      attendanceRecord: { checkIn: '09:00', checkOut: '18:00', status: 'PRESENT', workingHours: 9 },
+      holiday: { name: 'Christmas' },
+      isWeeklyOff: false,
+    });
+    expect(workedHoliday.status).toBe('PRESENT');
+
+    // Future working day is UPCOMING, never ABSENT
+    const futureDay = resolveCalendarDayStatus({
+      dateStr: '2026-12-28',
+      todayStr: '2026-12-14',
+      attendanceRecord: null,
+      isWeeklyOff: false,
+    });
+    expect(futureDay.status).toBe('UPCOMING');
+  });
+
+  test('AttendanceDashboard uses valid active branch/department endpoints, respects pre-joining date & MON_OFF policy, and honors custom checkInBeforeMinutes', async () => {
+    const customRule = evaluateShiftTimingRules(
+      { code: 'GS', name: 'General Shift', startTime: '10:00', endTime: '19:35' },
+      new Date(2026, 11, 8, 9, 30, 0),
+      { checkInBeforeMinutes: 30 }
+    );
+    expect(customRule.canCheckIn).toBe(true);
+    expect(customRule.checkInBeforeMinutes).toBe(30);
+    expect(customRule.checkInWindowStartFormatted).toBe('09:30 AM');
+
+    const calledUrls = [];
+    axios.get.mockImplementation((url) => {
+      calledUrls.push(url);
+      if (url === API_ENDPOINTS.GET_ACTIVE_BRANCHES) {
+        return Promise.resolve({ data: { response: [{ id: 1, name: 'HQ' }] } });
+      }
+      if (url === API_ENDPOINTS.GET_ACTIVE_DEPARTMENTS) {
+        return Promise.resolve({ data: { response: [{ id: 10, name: 'Engineering', branchId: 1 }] } });
+      }
+      if (url && url.includes('/policies/attendance/active')) {
+        return Promise.resolve({ data: { response: { id: 8, weeklyOffPolicy: 'MON_OFF', shiftStart: '10:00:00', shiftEnd: '19:35:00' } } });
+      }
+      if (url && url.includes('/employees/current')) {
+        return Promise.resolve({ data: { response: { id: 10, joiningDate: '2026-12-20' } } });
+      }
+      return Promise.resolve({ data: { response: [] } });
+    });
+
+    localStorage.setItem('role', 'Admin');
+    render(<AttendanceDashboard user={{ ...testUser, roleName: 'Admin' }} />);
+
+    const teamBtn = await screen.findByRole('button', { name: /View Team Attendance/i });
+    await act(async () => {
+      fireEvent.click(teamBtn);
+    });
+
+    await waitFor(() => {
+      expect(calledUrls).toContain(API_ENDPOINTS.GET_ACTIVE_BRANCHES);
+      expect(calledUrls).toContain(API_ENDPOINTS.GET_ACTIVE_DEPARTMENTS);
+      expect(calledUrls.every((u) => typeof u === 'string' && u.length > 0)).toBe(true);
+    });
   });
 });

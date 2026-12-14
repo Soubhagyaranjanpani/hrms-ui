@@ -14,6 +14,7 @@ import {
   saveShiftSystemSettings,
   format12Hour
 } from '../utils/rosterUtils';
+import { formatWeeklyOffPolicyLabel } from '../utils/calendarPolicyUtils';
 
 /* ─── helpers ───────────────────────────────────────────────────────────── */
 const getToken = () => localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
@@ -1205,11 +1206,7 @@ export default function AttendancePolicyPage({ user } = {}) {
                       {canModifyPolicy && <FaEdit size={11} color="#94a3b8" />}
                     </div>
                     <div style={{ fontSize: '17px', fontWeight: '800', color: '#1e293b', marginTop: '8px' }}>
-                      {systemSettings.weeklyOffPolicy === 'SUN_ONLY'
-                        ? 'Sunday Only'
-                        : systemSettings.weeklyOffPolicy === 'SUN_WORKING'
-                        ? 'All 7 Days Active'
-                        : 'Saturday & Sunday'}
+                      {formatWeeklyOffPolicyLabel(policy?.weeklyOffPolicy ?? systemSettings.weeklyOffPolicy)}
                     </div>
                     <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '5px' }}>
                       Default roster rest days
@@ -1858,7 +1855,16 @@ export default function AttendancePolicyPage({ user } = {}) {
                 >
                   <option value="SAT_SUN">Saturday &amp; Sunday Off (Standard 5-day week)</option>
                   <option value="SUN_ONLY">Sunday Only Off (6-day operational week)</option>
-                  <option value="SUN_WORKING">All 7 Days Operational (Rotational Rest Schedule)</option>
+                  <option value="SAT_ONLY">Saturday Only Off</option>
+                  <option value="MON_OFF">Monday Off (6-day operational week)</option>
+                  <option value="TUE_OFF">Tuesday Off (6-day operational week)</option>
+                  <option value="WED_OFF">Wednesday Off (6-day operational week)</option>
+                  <option value="THU_OFF">Thursday Off (6-day operational week)</option>
+                  <option value="FRI_OFF">Friday Off (6-day operational week)</option>
+                  <option value="FRI_SAT">Friday &amp; Saturday Off</option>
+                  <option value="ALT_SAT">Sundays + 2nd &amp; 4th Saturdays Off</option>
+                  <option value="ROTATIONAL">Rotational Weekly Off (Per-employee schedule)</option>
+                  <option value="SUN_WORKING">All 7 Days Operational (Continuous Duty)</option>
                 </select>
               </div>
 

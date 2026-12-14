@@ -29,7 +29,8 @@ import {
   FaMapMarker,
   FaTable,
   FaFileExcel,
-  FaDashcube
+  FaDashcube,
+  FaWallet
 } from 'react-icons/fa';
 import { BsChevronDown, BsChevronRight } from 'react-icons/bs';
 import ariHrmsLogo from '../assets/ARI-HRMS-logo.png';
@@ -268,6 +269,7 @@ const Sidebar = ({ user, sidebarCollapsed, sidebarOpen, isMobile, onItemClick, o
   const attendanceItems = [
     { path: '/attendance-dashboard', icon: <FaChartLine />, label: 'Attendance Dashboard', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
     { path: '/attendance-summary', icon: <FaChartPie />, label: 'Attendance Summary', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
+    { path: '/attendance-report', icon: <FaChartBar />, label: 'Attendance Report', roles: ['Admin', 'Hr', 'Manager'] },
     { path: '/attendance', icon: <FaCalendarCheck />, label: 'Mark Attendance', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
     { path: '/my-shift', icon: <FaClock />, label: 'My Shift', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
     { path: '/client-site-work', icon: <FaMapMarker />, label: 'Client Site Work', roles: ['Admin', 'Hr', 'Manager', 'Employee'], showBadge: true },
@@ -298,6 +300,7 @@ const Sidebar = ({ user, sidebarCollapsed, sidebarOpen, isMobile, onItemClick, o
     { path: '/LeaveDashboard', icon: <FaChartLine />, label: 'Leave Dashboard', roles: ['Admin', 'Hr', 'Manager'] },
     { path: '/leaves', icon: <FaPlane />, label: 'Apply Leave', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
     { path: '/approvedLeaves', icon: <FaCheck />, label: 'Approve & Reject leave', roles: ['Admin', 'Hr', 'Manager'] },
+    { path: '/leaveBalance', icon: <FaWallet />, label: 'Leave Balance', roles: ['Hr'] },
     { path: '/leavePolicy', icon: <FaCog />, label: 'Leave Policy', roles: ['Admin', 'Hr'] },
     { path: '/holidays', icon: <FaLeaf />, label: 'Holiday Management', roles: ['Admin', 'Hr'] },
   ];
@@ -319,7 +322,7 @@ const masterItems = [
   { path: '/department', icon: <FaSitemap />, label: 'Departments', roles: ['Admin'] },
   { path: '/role', icon: <FaUserTag />, label: 'Roles', roles: ['Admin'] },
   { path: '/designation', icon: <FaCheck />, label: 'Designation', roles: ['Admin'] },
-  { path: '/leave', icon: <FaCalendarCheck />, label: 'Leave', roles: ['Admin'] },
+  { path: '/leave', icon: <FaCalendarCheck />, label: 'Leave', roles: ['Admin', 'Hr'] },
   { path: '/skills', icon: <FaCalendarCheck />, label: 'Skill', roles: ['Admin'] },
   {path: '/Country', icon: <FaMapMarker />, label: 'Country', roles: ['Admin'] },
   {path: '/State', icon: <FaMapMarker />, label: 'State', roles: ['Admin'] },

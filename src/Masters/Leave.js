@@ -1,22 +1,32 @@
 import { useState, useEffect, useCallback } from "react";
 import {
-  FaSearch, FaEdit, FaArrowLeft, FaSave, FaExclamationCircle,
+  FaSearch, FaEdit, FaTrash, FaArrowLeft, FaSave, FaExclamationCircle,
   FaUserPlus, FaTimes
 } from "react-icons/fa";
 import axios from "axios";
 import { toast } from "../components/Toast";
 import LoadingSpinner from "../components/LoadingSpinner";
-import { BASE_URL, STORAGE_KEYS } from "../config/api.config";
+import { BASE_URL, API_ENDPOINTS, STORAGE_KEYS } from "../config/api.config";
 
-/* ─── Validation Rules (unchanged) ─── */
+const STANDARD_LEAVE_TYPES = [
+  { value: "CASUAL", label: "Casual Leave", defaultMaxDays: 12 },
+  { value: "SICK", label: "Sick Leave", defaultMaxDays: 10 },
+  { value: "EARNED", label: "Earned Leave", defaultMaxDays: 15 },
+  { value: "ANNUAL", label: "Annual Leave", defaultMaxDays: 18 },
+  { value: "MATERNITY", label: "Maternity Leave", defaultMaxDays: 180 },
+  { value: "PATERNITY", label: "Paternity Leave", defaultMaxDays: 15 },
+];
+
+const CUSTOM_LEAVE_TYPE_OPTION = "__CUSTOM__";
+
+/* ─── Validation Rules ─── */
 const RULES = {
-  
   name: {
     required: true,
     minLen: 2,
     maxLen: 50,
-    pattern: /^[a-zA-Z\s]+$/,
-    patternMsg: "Only letters and spaces allowed",
+    pattern: /^[a-zA-Z\s_-]+$/,
+    patternMsg: "Only letters, spaces, hyphens, and underscores allowed",
   },
   maxDaysPerYear: {
     required: true,
@@ -32,7 +42,7 @@ const validate = (field, value) => {
   if (r.required && (v === undefined || v === null || v === "")) return "This field is required";
   if (field === "maxDaysPerYear") {
     const num = Number(v);
-    if (isNaN(num)) return "Must be a number";
+    if (isNaN(num) || !Number.isInteger(num)) return "Must be a whole number";
     if (r.min && num < r.min) return `Minimum ${r.min} day(s)`;
     if (r.max && num > r.max) return `Maximum ${r.max} day(s)`;
     return "";
@@ -72,6 +82,13 @@ const getAuthConfig = () => {
   };
 };
 
+const unwrapMessage = (body, fallback) => {
+  if (body && Number(body.status) >= 400) {
+    throw new Error(body.message || fallback);
+  }
+  return body?.message || fallback;
+};
+
 const LeaveTypes = () => {
   const [view, setView] = useState("list");
   const [editMode, setEditMode] = useState(false);
@@ -82,7 +99,7 @@ const LeaveTypes = () => {
   const [submitting, setSubmitting] = useState(false);
 
   const [page, setPage] = useState(0);
-  const [rowsPerPage, setRowsPerPage] = useState(5);
+  const [rowsPerPage] = useState(8);
   const [searchName, setSearchName] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
@@ -90,7 +107,12 @@ const LeaveTypes = () => {
   const [statusAction, setStatusAction] = useState({ id: null, newStatus: null, name: "" });
   const [statusUpdating, setStatusUpdating] = useState(false);
 
-  const [formData, setFormData] = useState({ name: "", maxDaysPerYear: 1 });
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const [selectedOption, setSelectedOption] = useState("");
+  const [maxDaysManuallyEdited, setMaxDaysManuallyEdited] = useState(false);
+  const [formData, setFormData] = useState({ name: "", maxDaysPerYear: 12 });
   const [errors, setErrors] = useState({});
   const [touched, setTouched] = useState({});
 
@@ -107,18 +129,17 @@ const LeaveTypes = () => {
     const t = setTimeout(() => {
       setDebouncedSearch(searchName);
       setPage(0);
-    }, 500);
+    }, 300);
     return () => clearTimeout(t);
   }, [searchName]);
 
-  const normaliseLeaveTypes = (data) => {
-    return data.map((item) => ({
+  const normaliseLeaveTypes = (data) =>
+    data.map((item) => ({
       id: item.id || item._id,
       name: item.name,
-      maxDaysPerYear: item.maxDaysPerYear || 0,
+      maxDaysPerYear: item.maxDaysPerYear ?? 0,
       isActive: item.isActive === true,
     }));
-  };
 
   const fetchLeaveTypes = useCallback(async () => {
     if (!ensureToken()) return;
@@ -131,8 +152,7 @@ const LeaveTypes = () => {
       } else if (Array.isArray(res.data)) {
         dataArray = res.data;
       }
-      const normalized = normaliseLeaveTypes(dataArray);
-      setLeaveTypes(normalized);
+      setLeaveTypes(normaliseLeaveTypes(dataArray));
     } catch (err) {
       console.error("Fetch error:", err);
       toast.error("Error", err.response?.data?.message || "Failed to fetch leave types");
@@ -153,20 +173,59 @@ const LeaveTypes = () => {
     .sort((a, b) => {
       if (a.isActive && !b.isActive) return -1;
       if (!a.isActive && b.isActive) return 1;
-      return 0;
+      return (a.id || 0) - (b.id || 0);
     });
 
   const totalItems = filteredItems.length;
-  const totalPages = Math.ceil(totalItems / rowsPerPage);
-  const startIndex = page * rowsPerPage;
+  const totalPages = Math.max(1, Math.ceil(totalItems / rowsPerPage));
+  const safePage = Math.min(page, totalPages - 1);
+  const startIndex = safePage * rowsPerPage;
   const currentItems = filteredItems.slice(startIndex, startIndex + rowsPerPage);
 
+  const existingNamesUpper = new Set(
+    leaveTypes
+      .filter((lt) => !editMode || lt.id !== selectedItem?.id)
+      .map((lt) => String(lt.name || "").trim().toUpperCase())
+  );
+
   const handleChange = (field, value) => {
+    if (field === "maxDaysPerYear") {
+      setMaxDaysManuallyEdited(true);
+    }
     const updated = { ...formData, [field]: value };
     setFormData(updated);
     if (touched[field]) {
       setErrors((prev) => ({ ...prev, [field]: validate(field, value) }));
     }
+  };
+
+  const handleDropdownSelect = (value) => {
+    setSelectedOption(value);
+    setTouched((prev) => ({ ...prev, name: true }));
+    if (!value) {
+      setFormData((prev) => ({ ...prev, name: "" }));
+      setErrors((prev) => ({ ...prev, name: "Please select a leave type" }));
+      return;
+    }
+    if (value === CUSTOM_LEAVE_TYPE_OPTION) {
+      const nextName =
+        editMode && selectedItem && !STANDARD_LEAVE_TYPES.some((s) => s.value === String(selectedItem.name).toUpperCase())
+          ? selectedItem.name
+          : "";
+      setFormData((prev) => ({ ...prev, name: nextName }));
+      setErrors((prev) => ({ ...prev, name: validate("name", nextName) }));
+      return;
+    }
+    const standard = STANDARD_LEAVE_TYPES.find((s) => s.value === value);
+    setFormData((prev) => ({
+      ...prev,
+      name: value,
+      maxDaysPerYear:
+        !editMode && !maxDaysManuallyEdited && standard
+          ? standard.defaultMaxDays
+          : prev.maxDaysPerYear,
+    }));
+    setErrors((prev) => ({ ...prev, name: "" }));
   };
 
   const handleBlur = (field) => {
@@ -175,7 +234,9 @@ const LeaveTypes = () => {
   };
 
   const resetForm = () => {
-    setFormData({ name: "", maxDaysPerYear: 1 });
+    setSelectedOption("");
+    setMaxDaysManuallyEdited(false);
+    setFormData({ name: "", maxDaysPerYear: 12 });
     setErrors({});
     setTouched({});
     setEditMode(false);
@@ -186,7 +247,7 @@ const LeaveTypes = () => {
     e.preventDefault();
     if (!ensureToken()) return;
 
-    const nameErr = validate("name", formData.name);
+    const nameErr = selectedOption ? validate("name", formData.name) : "Please select a leave type";
     const maxErr = validate("maxDaysPerYear", formData.maxDaysPerYear);
     setTouched({ name: true, maxDaysPerYear: true });
     setErrors({ name: nameErr, maxDaysPerYear: maxErr });
@@ -198,31 +259,30 @@ const LeaveTypes = () => {
     setSubmitting(true);
     try {
       const payload = {
-        name: formData.name.trim(),
+        name: formData.name.trim().toUpperCase(),
         maxDaysPerYear: Number(formData.maxDaysPerYear),
         isActive: true,
       };
 
       if (editMode) {
-        const existing = leaveTypes.find(lt => lt.id === selectedItem.id);
+        const existing = leaveTypes.find((lt) => lt.id === selectedItem.id);
         payload.isActive = existing ? existing.isActive : true;
 
-        await axios.put(`${BASE_URL}/api/leave-type/${selectedItem.id}`, payload, getAuthConfig());
-        toast.success("Leave type updated");
+        const res = await axios.put(`${BASE_URL}/api/leave-type/${selectedItem.id}`, payload, getAuthConfig());
+        unwrapMessage(res.data, "Leave type updated");
+        toast.success("Success", "Leave type updated");
       } else {
-        await axios.post(`${BASE_URL}/api/leave-type`, payload, getAuthConfig());
-        toast.success("Leave type created");
+        const res = await axios.post(`${BASE_URL}/api/leave-type`, payload, getAuthConfig());
+        unwrapMessage(res.data, "Leave type created");
+        toast.success("Success", "Leave type created");
       }
 
       resetForm();
       setView("list");
-      // ✅ Always refetch after successful mutation to sync with server
       await fetchLeaveTypes();
     } catch (err) {
       console.error("Submit error:", err);
-      toast.error("Error", err.response?.data?.message || err.message);
-      // Refetch to revert any optimistic changes (though we no longer use optimistic updates)
-      await fetchLeaveTypes();
+      toast.error("Error", err.response?.data?.message || err.message || "Failed to save leave type");
     } finally {
       setSubmitting(false);
     }
@@ -233,12 +293,18 @@ const LeaveTypes = () => {
       toast.warning("Inactive", "Cannot edit an inactive leave type");
       return;
     }
+    const upper = String(item.name || "").trim().toUpperCase();
+    const matchedStandard = STANDARD_LEAVE_TYPES.find((s) => s.value === upper);
+    setSelectedOption(matchedStandard ? matchedStandard.value : CUSTOM_LEAVE_TYPE_OPTION);
+    setMaxDaysManuallyEdited(true);
     setFormData({
-      name: item.name,
-      maxDaysPerYear: item.maxDaysPerYear,
+      name: item.name || "",
+      maxDaysPerYear: item.maxDaysPerYear > 0 ? item.maxDaysPerYear : 1,
     });
     setSelectedItem(item);
     setEditMode(true);
+    setErrors({});
+    setTouched({});
     setView("form");
   };
 
@@ -254,40 +320,52 @@ const LeaveTypes = () => {
     setStatusUpdating(true);
 
     try {
-      const existing = leaveTypes.find((item) => item.id === id);
-      if (!existing) {
-        throw new Error("Leave type not found");
-      }
-
-      const updatePayload = {
-        name: existing.name,
-        maxDaysPerYear: existing.maxDaysPerYear,
-        isActive: newStatus,
-      };
-
-      await axios.put(`${BASE_URL}/api/leave-type/${id}`, updatePayload, getAuthConfig());
-      toast.success(`Leave type ${newStatus ? "activated" : "deactivated"}`);
+      const url = API_ENDPOINTS.UPDATE_LEAVE_TYPE_STATUS
+        ? API_ENDPOINTS.UPDATE_LEAVE_TYPE_STATUS(id, newStatus)
+        : `${BASE_URL}/api/leave-type/${id}/status?active=${newStatus}`;
+      const res = await axios.patch(url, {}, getAuthConfig());
+      unwrapMessage(res.data, "Leave type status updated");
+      toast.success("Updated", `Leave type ${newStatus ? "activated" : "deactivated"}`);
 
       setShowStatusModal(false);
-      // ✅ Refetch entire list to ensure consistency after status change
       await fetchLeaveTypes();
     } catch (err) {
       console.error("Status update error:", err);
       if (err.response?.status === 401) {
         toast.error("Unauthorized", "Token expired. Please login again.");
       } else {
-        toast.error("Error", err.response?.data?.message || "Failed to update status");
+        toast.error("Error", err.response?.data?.message || err.message || "Failed to update status");
       }
     } finally {
       setStatusUpdating(false);
     }
   };
 
+  const confirmDeleteLeaveType = async () => {
+    if (!deleteTarget || !ensureToken()) return;
+    setDeleting(true);
+    try {
+      const url = API_ENDPOINTS.DELETE_LEAVE_TYPE
+        ? API_ENDPOINTS.DELETE_LEAVE_TYPE(deleteTarget.id)
+        : `${BASE_URL}/api/leave-type/${deleteTarget.id}`;
+      const res = await axios.delete(url, getAuthConfig());
+      unwrapMessage(res.data, "Leave type deleted");
+      toast.success("Deleted", `"${deleteTarget.name}" deleted`);
+      setDeleteTarget(null);
+      await fetchLeaveTypes();
+    } catch (err) {
+      console.error("Delete error:", err);
+      toast.error("Cannot Delete", err.response?.data?.message || err.message || "Failed to delete leave type");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const getPaginationRange = () => {
     const delta = 2;
     const range = [];
-    const left = Math.max(0, page - delta);
-    const right = Math.min(totalPages - 1, page + delta);
+    const left = Math.max(0, safePage - delta);
+    const right = Math.min(totalPages - 1, safePage + delta);
     if (left > 0) {
       range.push(0);
       if (left > 1) range.push("...");
@@ -317,7 +395,9 @@ const LeaveTypes = () => {
               <div>
                 <h1 className="emp-title">{editMode ? "Edit Leave Type" : "Add Leave Type"}</h1>
                 <p className="emp-subtitle">
-                  {editMode ? "Update leave type details" : "Enter new leave type information"}
+                  {editMode
+                    ? "Update leave type selection or annual day limit"
+                    : "Choose from the 6 standard leave types or add a custom leave type"}
                 </p>
               </div>
               <button className="emp-back-btn" onClick={() => { resetForm(); setView("list"); }}>
@@ -329,7 +409,7 @@ const LeaveTypes = () => {
               <div className="emp-header-left">
                 <div>
                   <h1 className="emp-title">Leave Types</h1>
-                  <p className="emp-subtitle">{totalItems} total leave types</p>
+                  <p className="emp-subtitle">{totalItems} total leave types configured</p>
                 </div>
               </div>
               <button className="emp-add-btn" onClick={() => { resetForm(); setView("form"); }}>
@@ -367,9 +447,9 @@ const LeaveTypes = () => {
                     <tr>
                       <th style={{ width: 44 }}>#</th>
                       <th>Leave Type Name</th>
-                      <th style={{ width: 120 }}>Max Days/Year</th>
-                      <th style={{ width: 80 }}>Status</th>
-                      <th style={{ width: 70, textAlign: "center" }}>Action</th>
+                      <th style={{ width: 140 }}>Max Days/Year</th>
+                      <th style={{ width: 110 }}>Status</th>
+                      <th style={{ width: 110, textAlign: "center" }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -379,7 +459,7 @@ const LeaveTypes = () => {
                           <td className="emp-sno">{startIndex + idx + 1}</td>
                           <td className="emp-name">{item.name || "—"}</td>
                           <td style={{ fontWeight: "500", color: "var(--accent-indigo)" }}>
-                            {item.maxDaysPerYear}
+                            {item.maxDaysPerYear > 0 ? item.maxDaysPerYear : "—"}
                           </td>
                           <td>
                             <div
@@ -420,9 +500,9 @@ const LeaveTypes = () => {
                                 {item.isActive ? "Active" : "Inactive"}
                               </span>
                             </div>
-                           </td>
+                          </td>
                           <td>
-                            <div className="emp-actions">
+                            <div className="emp-actions" style={{ justifyContent: "center" }}>
                               <button
                                 className="emp-act emp-act--edit"
                                 onClick={() => handleEdit(item)}
@@ -432,8 +512,15 @@ const LeaveTypes = () => {
                               >
                                 <FaEdit size={12} />
                               </button>
+                              <button
+                                className="emp-act emp-act--del"
+                                onClick={() => setDeleteTarget(item)}
+                                title={`Delete ${item.name}`}
+                              >
+                                <FaTrash size={12} />
+                              </button>
                             </div>
-                           </td>
+                          </td>
                         </tr>
                       ))
                     ) : (
@@ -459,17 +546,17 @@ const LeaveTypes = () => {
                     </span>
                   </div>
                   <div className="emp-page-controls">
-                    <button className="emp-page-btn" disabled={page === 0} onClick={() => setPage(page - 1)}>← Prev</button>
+                    <button className="emp-page-btn" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>← Prev</button>
                     {getPaginationRange().map((pg, i) =>
                       pg === "..." ? (
                         <span key={`dots-${i}`} className="emp-page-dots">…</span>
                       ) : (
-                        <button key={pg} className={`emp-page-num ${pg === page ? "active" : ""}`} onClick={() => setPage(pg)}>
+                        <button key={pg} className={`emp-page-num ${pg === safePage ? "active" : ""}`} onClick={() => setPage(pg)}>
                           {pg + 1}
                         </button>
                       )
                     )}
-                    <button className="emp-page-btn" disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>Next →</button>
+                    <button className="emp-page-btn" disabled={safePage + 1 >= totalPages} onClick={() => setPage(safePage + 1)}>Next →</button>
                   </div>
                 </div>
               )}
@@ -482,51 +569,78 @@ const LeaveTypes = () => {
               <div className="emp-form-section-compact">
                 <div className="emp-section-label">Leave Type Details</div>
                 <div className="emp-form-grid-3col">
-                  {/* Leave Type Name */}
-                  <div className={`emp-field-compact ${isFieldErr('name') ? 'has-error' : ''} ${isFieldOk('name') ? 'has-ok' : ''}`}>
-                    <div className="emp-label-row">
-                      <label>Leave Type Name <span className="req">*</span></label>
-                    </div>
-                    <input
-                      type="text"
-                      placeholder="e.g., Annual Leave, Sick Leave"
-                      value={formData.name}
-                      maxLength={50}
-                      onChange={(e) => handleChange('name', e.target.value)}
-                      onBlur={() => handleBlur('name')}
-                    />
-                    <FieldError msg={errors.name} />
+                  {/* Standard 6 + Custom Dropdown */}
+                  <div className={`emp-field-compact ${isFieldErr("name") ? "has-error" : ""} ${isFieldOk("name") ? "has-ok" : ""}`}>
+                    <label htmlFor="lt-select">Leave Type <span className="req">*</span></label>
+                    <select
+                      id="lt-select"
+                      value={selectedOption}
+                      onChange={(e) => handleDropdownSelect(e.target.value)}
+                      disabled={submitting}
+                    >
+                      <option value="">Select leave type</option>
+                      {STANDARD_LEAVE_TYPES.map((opt) => {
+                        const alreadyExists = existingNamesUpper.has(opt.value);
+                        return (
+                          <option key={opt.value} value={opt.value} disabled={alreadyExists}>
+                            {opt.label} ({opt.value}){alreadyExists ? " — Already Added" : ""}
+                          </option>
+                        );
+                      })}
+                      <option value={CUSTOM_LEAVE_TYPE_OPTION}>Custom Leave Type…</option>
+                    </select>
+                    {selectedOption !== CUSTOM_LEAVE_TYPE_OPTION && <FieldError msg={errors.name} />}
                   </div>
 
+                  {/* Custom Leave Type Name (shown when Custom is picked) */}
+                  {selectedOption === CUSTOM_LEAVE_TYPE_OPTION && (
+                    <div className={`emp-field-compact ${isFieldErr("name") ? "has-error" : ""} ${isFieldOk("name") ? "has-ok" : ""}`}>
+                      <div className="emp-label-row" style={{ display: "flex", justifyContent: "space-between" }}>
+                        <label htmlFor="lt-custom-name">Custom Leave Type Name <span className="req">*</span></label>
+                        <CharCount value={formData.name} max={50} />
+                      </div>
+                      <input
+                        id="lt-custom-name"
+                        type="text"
+                        placeholder="e.g., Bereavement Leave, Comp Off"
+                        value={formData.name}
+                        maxLength={50}
+                        onChange={(e) => handleChange("name", e.target.value)}
+                        onBlur={() => handleBlur("name")}
+                        disabled={submitting}
+                      />
+                      <FieldError msg={errors.name} />
+                    </div>
+                  )}
+
                   {/* Max Days Per Year */}
-                  <div className={`emp-field-compact ${isFieldErr('maxDaysPerYear') ? 'has-error' : ''} ${isFieldOk('maxDaysPerYear') ? 'has-ok' : ''}`}>
-                    <label>Max Days Per Year <span className="req">*</span></label>
+                  <div className={`emp-field-compact ${isFieldErr("maxDaysPerYear") ? "has-error" : ""} ${isFieldOk("maxDaysPerYear") ? "has-ok" : ""}`}>
+                    <label htmlFor="lt-max-days">Max Days Per Year <span className="req">*</span></label>
                     <input
+                      id="lt-max-days"
                       type="number"
                       min="1"
                       max="365"
                       step="1"
                       value={formData.maxDaysPerYear}
-                      onChange={(e) => handleChange('maxDaysPerYear', e.target.value)}
-                      onBlur={() => handleBlur('maxDaysPerYear')}
+                      onChange={(e) => handleChange("maxDaysPerYear", e.target.value)}
+                      onBlur={() => handleBlur("maxDaysPerYear")}
+                      disabled={submitting}
                     />
                     <FieldError msg={errors.maxDaysPerYear} />
                   </div>
-
-                  {/* Empty third column to keep 3‑col alignment */}
-                  <div></div>
                 </div>
               </div>
 
               {/* Form Actions */}
               <div className="emp-form-actions">
-                <button type="button" className="emp-cancel-btn" onClick={() => { resetForm(); setView('list'); }}>
+                <button type="button" className="emp-cancel-btn" onClick={() => { resetForm(); setView("list"); }} disabled={submitting}>
                   Cancel
                 </button>
-                <button type="submit" className="emp-add-btn" disabled={submitting} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <button type="submit" className="emp-submit-btn" disabled={submitting}>
                   {submitting
-                    ? <><span className="emp-spinner" /> {editMode ? 'Updating…' : 'Creating…'}</>
-                    : <><FaSave size={12} /> {editMode ? 'Update Leave Type' : 'Create Leave Type'}</>
+                    ? <><span className="emp-spinner" /> {editMode ? "Updating…" : "Creating…"}</>
+                    : <><FaSave size={12} /> {editMode ? "Update Leave Type" : "Create Leave Type"}</>
                   }
                 </button>
               </div>
@@ -536,7 +650,7 @@ const LeaveTypes = () => {
 
         {/* Status Confirmation Modal */}
         {showStatusModal && (
-          <div className="emp-modal-overlay" onClick={() => setShowStatusModal(false)}>
+          <div className="emp-modal-overlay" onClick={() => !statusUpdating && setShowStatusModal(false)}>
             <div className="emp-modal" onClick={(e) => e.stopPropagation()}>
               <div className="emp-modal-icon">{statusAction.newStatus ? "✅" : "⛔"}</div>
               <h3 className="emp-modal-title">Confirm Status Change</h3>
@@ -550,9 +664,40 @@ const LeaveTypes = () => {
                   : "Active leave types will be available for leave applications."}
               </p>
               <div className="emp-modal-actions">
-                <button className="emp-modal-cancel" onClick={() => setShowStatusModal(false)}>Cancel</button>
+                <button className="emp-modal-cancel" onClick={() => setShowStatusModal(false)} disabled={statusUpdating}>Cancel</button>
                 <button className="emp-modal-confirm" onClick={confirmStatusChange} disabled={statusUpdating}>
                   {statusUpdating ? "Updating..." : "Confirm"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Delete Confirmation Modal */}
+        {deleteTarget && (
+          <div className="emp-modal-overlay" onClick={() => !deleting && setDeleteTarget(null)}>
+            <div className="emp-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="emp-modal-icon" style={{ background: "#fee2e2", color: "#b91c1c" }}>
+                <FaTrash size={20} />
+              </div>
+              <h3 className="emp-modal-title">Delete Leave Type?</h3>
+              <p className="emp-modal-body">
+                Are you sure you want to permanently delete <strong>{deleteTarget.name}</strong>?
+              </p>
+              <p className="emp-modal-warn">
+                Leave types with existing employee leave requests or used balances cannot be deleted — deactivate them instead.
+              </p>
+              <div className="emp-modal-actions">
+                <button className="emp-modal-cancel" onClick={() => setDeleteTarget(null)} disabled={deleting}>
+                  Cancel
+                </button>
+                <button
+                  className="emp-modal-confirm"
+                  onClick={confirmDeleteLeaveType}
+                  disabled={deleting}
+                  style={{ background: "linear-gradient(135deg, #ef4444, #dc2626)" }}
+                >
+                  {deleting ? "Deleting..." : "Delete"}
                 </button>
               </div>
             </div>

@@ -7,6 +7,7 @@ import {
 } from 'react-icons/fa';
 import { toast } from '../components/Toast';
 import { API_ENDPOINTS, getAuthHeaders, extractArray } from '../config/api.config';
+import { LEAVE_API } from '../Leave/leaveApi';
 import {
   getNormalizedRole,
   normalizeRole,
@@ -19,6 +20,12 @@ import {
   calculateEffortFromDates
 } from './taskAccess';
 import { getStoredUser, scopeEmployeesForRole, fetchScopedEmployeesPool } from './taskScope';
+import {
+  inspectEmployeeScheduleOverlaps,
+  isDateWeeklyOffForEmployee,
+  findMatchingHolidayForEmployee,
+} from '../utils/calendarPolicyUtils';
+import { getRosterAssignments, getShiftSystemSettings } from '../utils/rosterUtils';
 import LoadingSpinner from '../components/LoadingSpinner';
 import './TaskModule.css';
 
@@ -122,6 +129,7 @@ export default function CreateTask({ user }) {
     branch: '',
     dept: '',
     priority: 'MEDIUM',
+    startDate: '',
     deadline: '',
     effort: '',
     tags: '',
@@ -132,6 +140,14 @@ export default function CreateTask({ user }) {
   const [effortEdited, setEffortEdited] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const [onLeaveTodayIds, setOnLeaveTodayIds] = useState(() => new Set());
+  const [availabilityError, setAvailabilityError] = useState('');
+  const [checkingAvailability, setCheckingAvailability] = useState(false);
+  const [confirmedOverlaps, setConfirmedOverlaps] = useState([]);
+  const [activePolicy, setActivePolicy] = useState(null);
+  const [holidays, setHolidays] = useState([]);
+  const rosterMap = useMemo(() => getRosterAssignments(), []);
+  const shiftSystemSettings = useMemo(() => getShiftSystemSettings(), []);
 
   // Fetch dropdown data (+ fresh task details when editing)
   useEffect(() => {
@@ -364,6 +380,7 @@ export default function CreateTask({ user }) {
         branch: branchId,
         dept: deptId,
         priority: priority,
+        startDate: toLocalDateStr(taskToEdit.startDate) || '',
         deadline: formattedDeadline,
         effort: prefilledEffort,
         tags: taskToEdit.tags || '',
@@ -427,13 +444,98 @@ export default function CreateTask({ user }) {
     setFilteredEmployees(finalPool);
   }, [deptAssignees, employees, referenceEmployees, departments, form.branch, form.dept, isEditing, taskToEdit, isAdmin]);
 
-  const validateField = (field, value) => {
+  useEffect(() => {
+    let active = true;
+    const todayStr = toLocalDateStr(new Date());
+    const loadTodayAvailability = async () => {
+      try {
+        const headers = getAuthHeaders();
+        const [availRes, polRes, holRes] = await Promise.all([
+          fetch(
+            `${LEAVE_API.LEAVE_AVAILABILITY}?startDate=${encodeURIComponent(todayStr)}&endDate=${encodeURIComponent(todayStr)}`,
+            { headers }
+          ),
+          fetch(API_ENDPOINTS.GET_ACTIVE_POLICY, { headers }).catch(() => null),
+          fetch(API_ENDPOINTS.GET_ALL_HOLIDAYS, { headers }).catch(() => null),
+        ]);
+
+        const json = await safeReadJson(availRes);
+        if (!active) return;
+        if (!availRes.ok) {
+          setAvailabilityError(parseApiError(availRes, json, 'Unable to check team leave availability'));
+        } else {
+          const rows = extractArray(unwrapResponse(json) || json?.response || json);
+          setOnLeaveTodayIds(new Set(rows.map(r => String(r.employeeId))));
+        }
+
+        if (polRes && polRes.ok) {
+          const pJson = await safeReadJson(polRes);
+          const pol = unwrapResponse(pJson);
+          if (active && pol && typeof pol === 'object') setActivePolicy(pol);
+        }
+        if (holRes && holRes.ok) {
+          const hJson = await safeReadJson(holRes);
+          const hArr = extractArray(hJson);
+          if (active) setHolidays(hArr);
+        }
+      } catch (err) {
+        if (active) {
+          setAvailabilityError(err?.message || 'Unable to check team leave availability');
+        }
+      }
+    };
+    loadTodayAvailability();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const checkStart = form.startDate || form.deadline;
+    const checkEnd = form.deadline || form.startDate;
+    if (!form.assignee || !checkStart || !checkEnd || checkEnd < checkStart) {
+      setConfirmedOverlaps([]);
+      return undefined;
+    }
+
+    let active = true;
+    const checkRangeAvailability = async () => {
+      setCheckingAvailability(true);
+      setAvailabilityError('');
+      try {
+        const url = `${LEAVE_API.LEAVE_AVAILABILITY}?employeeId=${encodeURIComponent(form.assignee)}&startDate=${encodeURIComponent(checkStart)}&endDate=${encodeURIComponent(checkEnd)}`;
+        const res = await fetch(url, { headers: getAuthHeaders() });
+        const json = await safeReadJson(res);
+        if (!active) return;
+        if (!res.ok) {
+          setConfirmedOverlaps([]);
+          setAvailabilityError(parseApiError(res, json, 'Unable to verify leave availability for selected dates'));
+          return;
+        }
+        const rows = extractArray(unwrapResponse(json) || json?.response || json);
+        setConfirmedOverlaps(rows);
+      } catch (err) {
+        if (active) {
+          setConfirmedOverlaps([]);
+          setAvailabilityError(err?.message || 'Unable to verify leave availability for selected dates');
+        }
+      } finally {
+        if (active) setCheckingAvailability(false);
+      }
+    };
+    checkRangeAvailability();
+    return () => { active = false; };
+  }, [form.assignee, form.startDate, form.deadline]);
+
+  const validateField = (field, value, currentForm = form) => {
     if (!value && ['title', 'assignee', 'branch', 'dept', 'deadline'].includes(field))
       return 'This field is required';
     if (field === 'title' && value && value.trim().length < 3)
       return 'Minimum 3 characters required';
     if (field === 'title' && value && value.trim().length > 100)
       return 'Maximum 100 characters allowed';
+    if (field === 'startDate' && value && currentForm.deadline && value > currentForm.deadline)
+      return 'Start date cannot be after deadline';
+    if (field === 'deadline' && value && currentForm.startDate && value < currentForm.startDate)
+      return 'Deadline cannot be before start date';
     if (field === 'deadline' && value && !isEditing) {
       const todayStr = toLocalDateStr(new Date());
       if (value < todayStr) return 'Deadline cannot be in the past';
@@ -446,6 +548,7 @@ export default function CreateTask({ user }) {
     if (field === 'effort') {
       setEffortEdited(value.trim() !== '');
     }
+    let updatedForm = form;
     setForm(prev => {
       const newForm = { ...prev, [field]: value };
       if (field === 'branch') { newForm.dept = ''; newForm.assignee = ''; }
@@ -453,10 +556,15 @@ export default function CreateTask({ user }) {
       if (field === 'deadline' && !effortEdited) {
         newForm.effort = calculateEffortFromDates(value) || '';
       }
+      updatedForm = newForm;
       return newForm;
     });
-    if (touched[field])
-      setErrors(prev => ({ ...prev, [field]: validateField(field, value) }));
+    if (touched[field]) {
+      setErrors(prev => ({
+        ...prev,
+        [field]: validateField(field, value, { ...updatedForm, [field]: value }),
+      }));
+    }
   };
 
   const handleBlur = (field) => {
@@ -490,6 +598,12 @@ export default function CreateTask({ user }) {
       return;
     }
 
+    if (confirmedOverlaps.length > 0) {
+      const overlapText = confirmedOverlaps.map(o => o.summaryLabel).filter(Boolean).join(' ');
+      toast.error('Approved Leave Overlap', overlapText || 'Selected employee is on approved leave during these dates');
+      return;
+    }
+
     const payload = {
       title: form.title.trim(),
       description: form.description.trim() || null,
@@ -497,6 +611,7 @@ export default function CreateTask({ user }) {
       assignedToId: Number(form.assignee),
       departmentId: Number(form.dept),
       branchId: Number(form.branch),
+      startDate: form.startDate ? `${form.startDate}T00:00:00` : null,
       dueDate: form.deadline ? `${form.deadline}T00:00:00` : null,
       effort: form.effort?.trim() || null,
       tags: form.tags?.trim() || null,
@@ -543,6 +658,47 @@ export default function CreateTask({ user }) {
     () => filteredEmployees.find(e => String(e.id) === String(form.assignee)),
     [filteredEmployees, form.assignee]
   );
+
+  const scheduleOverlaps = useMemo(() => {
+    const checkStart = form.startDate || form.deadline;
+    const checkEnd = form.deadline || form.startDate;
+    if (!selectedEmpObj || !checkStart || !checkEnd || checkEnd < checkStart) {
+      return { weeklyOffDates: [], holidayDates: [], hasNonWorkingOverlap: false };
+    }
+    return inspectEmployeeScheduleOverlaps({
+      employee: {
+        ...selectedEmpObj,
+        branchId: selectedEmpObj.branchId ?? (form.branch ? Number(form.branch) : null),
+      },
+      startDate: checkStart,
+      endDate: checkEnd,
+      activePolicy,
+      holidays,
+      rosterMap,
+      shiftSystemSettings,
+    });
+  }, [selectedEmpObj, form.branch, form.startDate, form.deadline, activePolicy, holidays, rosterMap, shiftSystemSettings]);
+
+  const todayScheduleStatus = useMemo(() => {
+    if (!selectedEmpObj) return null;
+    const todayStr = toLocalDateStr(new Date());
+    const empWithBranch = {
+      ...selectedEmpObj,
+      branchId: selectedEmpObj.branchId ?? (form.branch ? Number(form.branch) : null),
+    };
+    if (onLeaveTodayIds.has(String(selectedEmpObj.id))) return { label: 'On leave today', tone: 'amber' };
+    const hol = findMatchingHolidayForEmployee(todayStr, holidays, empWithBranch);
+    if (hol) return { label: `Holiday today (${hol.name})`, tone: 'purple' };
+    const isOff = isDateWeeklyOffForEmployee({
+      dateStr: todayStr,
+      employee: empWithBranch,
+      activePolicy,
+      rosterMap,
+      shiftSystemSettings,
+    });
+    if (isOff) return { label: 'Weekly Off today', tone: 'slate' };
+    return { label: 'Available today', tone: 'green' };
+  }, [selectedEmpObj, form.branch, onLeaveTodayIds, holidays, activePolicy, rosterMap, shiftSystemSettings]);
   const selectedPriorityObj = PRIORITIES.find(p => p.code === form.priority) || PRIORITIES[1];
 
   const parsedTags = useMemo(
@@ -801,12 +957,65 @@ export default function CreateTask({ user }) {
                             ? (isAdmin ? 'No managers found in this department' : 'No eligible assignees')
                             : (isAdmin ? 'Select manager' : 'Select employee')}
                     </option>
-                    {filteredEmployees.map(emp => (
-                      <option key={emp.id} value={emp.id}>
-                        {cleanPersonName(emp.name)} {emp.roleName ? `· ${emp.roleName}` : ''}
-                      </option>
-                    ))}
+                    {filteredEmployees.map(emp => {
+                      const todayStr = toLocalDateStr(new Date());
+                      const empWithBranch = { ...emp, branchId: emp.branchId ?? (form.branch ? Number(form.branch) : null) };
+                      const isOffToday = isDateWeeklyOffForEmployee({
+                        dateStr: todayStr,
+                        employee: empWithBranch,
+                        activePolicy,
+                        rosterMap,
+                        shiftSystemSettings,
+                      });
+                      const holToday = findMatchingHolidayForEmployee(todayStr, holidays, empWithBranch);
+                      const availTag = onLeaveTodayIds.has(String(emp.id))
+                        ? ' — On leave today'
+                        : holToday
+                        ? ` — Holiday (${holToday.name})`
+                        : isOffToday
+                        ? ' — Weekly Off today'
+                        : '';
+                      return (
+                        <option key={emp.id} value={emp.id}>
+                          {cleanPersonName(emp.name)}
+                          {emp.roleName ? ` · ${emp.roleName}` : ''}
+                          {availTag}
+                        </option>
+                      );
+                    })}
                   </select>
+                  {form.assignee && todayScheduleStatus && (
+                    <div
+                      style={{
+                        marginTop: 6,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '3px 10px',
+                        borderRadius: 999,
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        background:
+                          todayScheduleStatus.tone === 'amber'
+                            ? '#fef3c7'
+                            : todayScheduleStatus.tone === 'purple'
+                            ? '#ede9fe'
+                            : todayScheduleStatus.tone === 'slate'
+                            ? '#e2e8f0'
+                            : '#dcfce7',
+                        color:
+                          todayScheduleStatus.tone === 'amber'
+                            ? '#92400e'
+                            : todayScheduleStatus.tone === 'purple'
+                            ? '#5b21b6'
+                            : todayScheduleStatus.tone === 'slate'
+                            ? '#334155'
+                            : '#166534',
+                      }}
+                    >
+                      {todayScheduleStatus.label}
+                    </div>
+                  )}
                   <FieldError msg={errors.assignee} />
 
                   {selectedEmpObj && (
@@ -875,36 +1084,129 @@ export default function CreateTask({ user }) {
                   </div>
                 </div>
 
-                {/* Deadline & Estimated Effort */}
+                {/* Start Date, Deadline & Estimated Effort */}
                 <div className="tm-form-grid-2">
-                  <div className={`tm-field ${isFieldErr('deadline') ? 'has-error' : ''}`}>
-                    <label>Deadline <span className="tm-req">*</span></label>
+                  <div className={`tm-field ${isFieldErr('startDate') ? 'has-error' : ''}`}>
+                    <label htmlFor="task-start-date">Start Date</label>
                     <input
+                      id="task-start-date"
+                      type="date"
+                      value={form.startDate}
+                      onChange={(e) => handleChange('startDate', e.target.value)}
+                      onBlur={() => handleBlur('startDate')}
+                      max={form.deadline || undefined}
+                    />
+                    <FieldError msg={errors.startDate} />
+                  </div>
+
+                  <div className={`tm-field ${isFieldErr('deadline') ? 'has-error' : ''}`}>
+                    <label htmlFor="task-deadline">Deadline <span className="tm-req">*</span></label>
+                    <input
+                      id="task-deadline"
                       type="date"
                       value={form.deadline}
                       onChange={(e) => handleChange('deadline', e.target.value)}
                       onBlur={() => handleBlur('deadline')}
-                      min={!isEditing ? toLocalDateStr(new Date()) : undefined}
+                      min={form.startDate || (!isEditing ? toLocalDateStr(new Date()) : undefined)}
                     />
                     <FieldError msg={errors.deadline} />
                   </div>
+                </div>
 
-                  <div className="tm-field">
-                    <div className="tm-field-label-row">
-                      <label>Estimated Effort</label>
-                      {form.effort && (
-                        <span className="tm-card-meta">
-                          {effortEdited ? 'Custom' : 'Auto'}
-                        </span>
-                      )}
-                    </div>
-                    <input
-                      type="text"
-                      placeholder="Auto from deadline"
-                      value={form.effort}
-                      onChange={(e) => handleChange('effort', e.target.value)}
-                    />
+                {availabilityError && (
+                  <div
+                    role="alert"
+                    style={{
+                      marginTop: 10,
+                      padding: '8px 12px',
+                      borderRadius: 8,
+                      background: '#fef2f2',
+                      border: '1px solid #fecaca',
+                      color: '#b91c1c',
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <FaExclamationCircle size={13} />
+                    <span>{availabilityError}</span>
                   </div>
+                )}
+
+                {checkingAvailability && (
+                  <div style={{ marginTop: 8, fontSize: 12, color: 'var(--tm-text-muted)' }}>
+                    Checking approved leave availability…
+                  </div>
+                )}
+
+                {confirmedOverlaps.length > 0 && (
+                  <div
+                    role="alert"
+                    style={{
+                      marginTop: 10,
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      background: '#fffbeb',
+                      border: '1px solid #f59e0b',
+                      color: '#92400e',
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {confirmedOverlaps.map((ov, idx) => (
+                      <div key={ov.leaveId || idx}>{ov.summaryLabel}</div>
+                    ))}
+                    <div style={{ fontSize: 11.5, fontWeight: 500, marginTop: 4 }}>
+                      Choose another employee or adjust the task dates before saving.
+                    </div>
+                  </div>
+                )}
+
+                {scheduleOverlaps.hasNonWorkingOverlap && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      padding: '9px 12px',
+                      borderRadius: 8,
+                      background: '#f8fafc',
+                      border: '1px solid #cbd5e1',
+                      color: '#334155',
+                      fontSize: 12,
+                    }}
+                  >
+                    <strong>Schedule Notice:</strong>{' '}
+                    {scheduleOverlaps.holidayDates.length > 0 && (
+                      <span>
+                        Holiday ({scheduleOverlaps.holidayDates.map(h => `${h.name} on ${h.date}`).join(', ')})
+                        {scheduleOverlaps.weeklyOffDates.length > 0 ? ' · ' : ''}
+                      </span>
+                    )}
+                    {scheduleOverlaps.weeklyOffDates.length > 0 && (
+                      <span>
+                        Weekly Off on {scheduleOverlaps.weeklyOffDates.slice(0, 4).join(', ')}
+                        {scheduleOverlaps.weeklyOffDates.length > 4 ? ` (+${scheduleOverlaps.weeklyOffDates.length - 4} more)` : ''}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="tm-field" style={{ marginTop: 10 }}>
+                  <div className="tm-field-label-row">
+                    <label>Estimated Effort</label>
+                    {form.effort && (
+                      <span className="tm-card-meta">
+                        {effortEdited ? 'Custom' : 'Auto'}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="Auto from deadline"
+                    value={form.effort}
+                    onChange={(e) => handleChange('effort', e.target.value)}
+                  />
                 </div>
               </div>
             </div>
@@ -955,7 +1257,11 @@ export default function CreateTask({ user }) {
           <button type="button" className="tm-btn tm-btn-secondary" onClick={() => navigate('/TaskList')}>
             Cancel
           </button>
-          <button type="submit" className="tm-btn tm-btn-primary" disabled={submitting}>
+          <button
+            type="submit"
+            className="tm-btn tm-btn-primary"
+            disabled={submitting || checkingAvailability || confirmedOverlaps.length > 0}
+          >
             {submitting
               ? <><span className="tm-spinner" /> {isEditing ? 'Updating…' : 'Creating…'}</>
               : <><FaSave size={12} /> {isEditing ? 'Update Task' : 'Create Task'}</>

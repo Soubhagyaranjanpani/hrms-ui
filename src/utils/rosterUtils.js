@@ -12,6 +12,13 @@
  *  - Strict 5-min before / post-shift Check-in and Checkout Rule Engine
  */
 
+import {
+  isPolicyWeeklyOffDate,
+  isDateWeeklyOffForEmployee,
+  findMatchingHolidayForEmployee,
+  normalizeYMD,
+} from './calendarPolicyUtils';
+
 // ─── 1. SHIFT MASTER DEFINITIONS ─────────────────────────────────────────────
 export const DEFAULT_SHIFTS = [
   {
@@ -535,29 +542,17 @@ export const generateWeeklyShiftRotation = ({
 
   // Calculate Calendar Days List
   const calendarDays = [];
-  let totalSaturdays = 0;
-  let totalSundays = 0;
   let totalHolidaysInMonth = 0;
   let holidaysOverlappingOff = 0;
 
   for (let day = 1; day <= daysInMonth; day++) {
     const d = new Date(year, month, day);
     const dateStr = formatDateYMD(d);
-    const dayOfWeek = d.getDay(); // 0 = Sun, 6 = Sat
+    const dayOfWeek = d.getDay();
     const isSunday = dayOfWeek === 0;
     const isSaturday = dayOfWeek === 6;
 
-    if (isSunday) totalSundays++;
-    if (isSaturday) totalSaturdays++;
-
-    let isWeeklyOff = false;
-    if (weeklyOffPolicy === 'SAT_SUN') {
-      isWeeklyOff = isSaturday || isSunday;
-    } else if (weeklyOffPolicy === 'SUN_ONLY') {
-      isWeeklyOff = isSunday;
-    } else if (weeklyOffPolicy === 'SUN_WORKING') {
-      isWeeklyOff = false;
-    }
+    const isWeeklyOff = isPolicyWeeklyOffDate(dateStr, weeklyOffPolicy);
 
     const isHoliday = holidayMap.has(dateStr);
     if (isHoliday) {
@@ -580,12 +575,8 @@ export const generateWeeklyShiftRotation = ({
     });
   }
 
-  // Calculate Available Duty Days for this Month
-  const totalWeeklyOffDays = weeklyOffPolicy === 'SAT_SUN'
-    ? (totalSaturdays + totalSundays)
-    : weeklyOffPolicy === 'SUN_ONLY'
-    ? totalSundays
-    : 0;
+  // Calculate Available Duty Days for this Month (respects any policy or rotational day-off)
+  const totalWeeklyOffDays = calendarDays.filter(d => d.isWeeklyOff).length;
 
   const standaloneHolidays = totalHolidaysInMonth - holidaysOverlappingOff;
   const availableDutyDays = Math.max(0, daysInMonth - totalWeeklyOffDays - standaloneHolidays);
@@ -635,10 +626,20 @@ export const generateWeeklyShiftRotation = ({
     let empHolidayDaysCount = 0;
 
     calendarDays.forEach(dayInfo => {
-      const { date, dateStr, isWeeklyOff, isHoliday, holidayName } = dayInfo;
+      const { date, dateStr, isWeeklyOff: policyOff, isHoliday, holidayName } = dayInfo;
       const key = `${empId}_${dateStr}`;
       const leaveKey = `${empId}_${dateStr}`;
       const hasApprovedLeave = leaveMap.has(leaveKey);
+
+      const isRotationalOff = String(weeklyOffPolicy || '').toUpperCase() === 'ROTATIONAL' &&
+        isDateWeeklyOffForEmployee({
+          dateStr,
+          employeeId: empId,
+          employee: emp,
+          activePolicy: { weeklyOffPolicy },
+          employeeIndex: empIdx,
+        });
+      const isWeeklyOff = policyOff || isRotationalOff;
 
       let shiftCode = '';
       let status = 'ASSIGNED';
@@ -728,10 +729,18 @@ export const generateWeeklyShiftRotation = ({
 };
 
 // ─── 5. 30-DAY QUICK PLANNER (BACKWARDS COMPATIBILITY) ─────────────────────────
-export const autoGenerate30DayPlan = (employees = [], customDefaultShifts = null) => {
+export const autoGenerate30DayPlan = (employees = [], customDefaultShifts = null, explicitPolicy = null) => {
   const defaults = customDefaultShifts || getEmployeeDefaultShifts();
   const currentRoster = getRosterAssignments();
   const newRoster = { ...currentRoster };
+  let activePol = explicitPolicy;
+  if (!activePol) {
+    try {
+      const raw = localStorage.getItem('hrms_active_attendance_policy');
+      if (raw) activePol = JSON.parse(raw);
+    } catch {}
+  }
+  const sysSettings = getShiftSystemSettings();
 
   const today = new Date();
   let assignedCount = 0;
@@ -746,11 +755,19 @@ export const autoGenerate30DayPlan = (employees = [], customDefaultShifts = null
     for (let dayOffset = 0; dayOffset < 30; dayOffset++) {
       const d = new Date(today);
       d.setDate(today.getDate() + dayOffset);
-      const dayOfWeek = d.getDay();
       const dateStr = formatDateYMD(d);
       const key = `${emp.id}_${dateStr}`;
 
-      if (dayOfWeek === 0 || dayOfWeek === 6) {
+      const isOff = isDateWeeklyOffForEmployee({
+        dateStr,
+        employeeId: emp.id,
+        employee: emp,
+        activePolicy: activePol,
+        shiftSystemSettings: sysSettings,
+        employeeIndex: empIdx,
+      });
+
+      if (isOff) {
         newRoster[key] = 'WO';
       } else {
         newRoster[key] = shiftCode;
@@ -773,23 +790,33 @@ export const autoGenerate30DayPlan = (employees = [], customDefaultShifts = null
   };
 };
 
-export const getEmployeeShiftForDate = (employeeId, dateStr = getTodayDateYMD()) => {
+export const getEmployeeShiftForDate = (employeeId, dateStr = getTodayDateYMD(), activePolicy = null) => {
   if (!employeeId) return getShiftByCode('GS');
   const rosterMap = getRosterAssignments();
   const key = `${employeeId}_${dateStr}`;
   if (rosterMap[key]) {
     return getShiftByCode(rosterMap[key]);
   }
+  let pol = activePolicy;
+  if (!pol) {
+    try {
+      const raw = localStorage.getItem('hrms_active_attendance_policy');
+      if (raw) pol = JSON.parse(raw);
+    } catch {}
+  }
+  const sysSettings = getShiftSystemSettings();
+  const isOff = isDateWeeklyOffForEmployee({
+    dateStr,
+    employeeId,
+    activePolicy: pol,
+    rosterMap,
+    shiftSystemSettings: sysSettings,
+  });
+  if (isOff) return getShiftByCode('WO');
   const defaultShifts = getEmployeeDefaultShifts();
   if (defaultShifts[employeeId]) {
-    const d = parseDateYMD(dateStr);
-    const day = d.getDay();
-    if (day === 0 || day === 6) return getShiftByCode('WO');
     return getShiftByCode(defaultShifts[employeeId]);
   }
-  const d = parseDateYMD(dateStr);
-  const day = d.getDay();
-  if (day === 0 || day === 6) return getShiftByCode('WO');
   return getShiftByCode('GS');
 };
 
@@ -924,7 +951,7 @@ export const evaluateShiftTimingRules = (shift, referenceTime = new Date(), expl
   const sysSettings = explicitSettings
     ? { ...DEFAULT_SHIFT_SYSTEM_SETTINGS, ...explicitSettings }
     : getShiftSystemSettings();
-  const checkInBeforeMinutes = Math.max(60, Number(sysSettings.checkInBeforeMinutes ?? 60));
+  const checkInBeforeMinutes = Math.max(0, Number(sysSettings.checkInBeforeMinutes ?? 60));
 
   const shiftStartFormatted = format12Hour(shift.startTime);
   const shiftEndFormatted = format12Hour(shift.endTime);
@@ -1361,10 +1388,16 @@ export const computeWorkingDaysStats = ({
   month, // 1-12
   year,
   todayYMD = getTodayDateYMD(),
-  joiningDate = null
+  joiningDate = null,
+  activePolicy = null,
+  holidays = null,
+  rosterMap = null,
+  employee = null,
+  shiftSystemSettings = null,
+  activeShift = null,
 }) => {
   const monthPrefix = `${year}-${String(month).padStart(2, '0')}-`;
-  const cleanDate = (d) => (d ? String(d).split('T')[0].trim() : '');
+  const cleanDate = (d) => normalizeYMD(d);
   const cleanJoin = joiningDate ? cleanDate(joiningDate) : null;
 
   const monthDash = (Array.isArray(dashboardRecords) ? dashboardRecords : []).filter((r) => {
@@ -1382,7 +1415,21 @@ export const computeWorkingDaysStats = ({
   let holidaysCount = null;
   let weeklyOffsCount = null;
 
-  if (monthDash.length > 0) {
+  const hasActivePolicyObj = Boolean(
+    activePolicy &&
+    typeof activePolicy === 'object' &&
+    !Array.isArray(activePolicy) &&
+    (activePolicy.weeklyOffPolicy || activePolicy.weeklyOffs || activePolicy.id || activePolicy.shiftStart)
+  );
+  const hasRosterEntries = Boolean(rosterMap && typeof rosterMap === 'object' && Object.keys(rosterMap).length > 0);
+  const hasPolicyContext = Boolean(hasActivePolicyObj || (Array.isArray(holidays) && holidays.length > 0) || hasRosterEntries);
+  const dashByDate = new Map();
+  monthDash.forEach((r) => {
+    const d = cleanDate(r?.date || r?.attendanceDate);
+    if (d) dashByDate.set(d, r);
+  });
+
+  if (monthDash.length > 0 && !hasPolicyContext) {
     scheduledWorkingDays = 0;
     elapsedWorkingDays = 0;
     holidaysCount = 0;
@@ -1397,7 +1444,7 @@ export const computeWorkingDaysStats = ({
         holidaysCount++;
         return;
       }
-      if (st === 'WEEKEND') {
+      if (st === 'WEEKEND' || st === 'WEEKLY_OFF') {
         weeklyOffsCount++;
         return;
       }
@@ -1408,6 +1455,47 @@ export const computeWorkingDaysStats = ({
         }
       }
     });
+  } else if (monthDash.length > 0 || hasPolicyContext) {
+    const daysInM = getDaysInMonth(year, month - 1);
+    scheduledWorkingDays = 0;
+    elapsedWorkingDays = 0;
+    holidaysCount = 0;
+    weeklyOffsCount = 0;
+
+    for (let day = 1; day <= daysInM; day++) {
+      const d = `${monthPrefix}${String(day).padStart(2, '0')}`;
+      const dashRec = dashByDate.get(d);
+      const st = String(dashRec?.status || '').toUpperCase().trim();
+      const beforeJoin = Boolean(cleanJoin && d < cleanJoin);
+
+      const matchedHol = Array.isArray(holidays) ? findMatchingHolidayForEmployee({ dateStr: d, holidays, employee }) : null;
+      const isHol = Boolean(matchedHol) || st === 'HOLIDAY';
+      const isOff = !isHol && (
+        isDateWeeklyOffForEmployee({
+          dateStr: d,
+          employee,
+          employeeId: employee?.id ?? employee?.employeeId,
+          activePolicy,
+          rosterMap,
+          shiftSystemSettings,
+        }) || st === 'WEEKEND' || st === 'WEEKLY_OFF'
+      );
+
+      if (isHol) {
+        holidaysCount++;
+        continue;
+      }
+      if (isOff) {
+        weeklyOffsCount++;
+        continue;
+      }
+      if (!beforeJoin) {
+        scheduledWorkingDays++;
+        if (d <= todayYMD) {
+          elapsedWorkingDays++;
+        }
+      }
+    }
   }
 
   const presentDays = summaryData && summaryData.presentDays != null
@@ -1428,6 +1516,18 @@ export const computeWorkingDaysStats = ({
         const d = cleanDate(r?.date || r?.attendanceDate);
         return d <= todayYMD && String(r?.status || '').toUpperCase() === 'ABSENT';
       }).length;
+
+  // Calculate Late Arrivals from backend flags or checkIn vs shift start + grace
+  const shiftStartStr = activeShift?.startTime || activePolicy?.shiftStart || null;
+  const graceMins = Number(activeShift?.graceMinutes ?? activePolicy?.graceMinutes ?? 15);
+  const lateArrivalsCount = monthMy.filter((r) => {
+    if (r?.isLate === true || (r?.lateMinutes != null && Number(r.lateMinutes) > 0)) return true;
+    if (!r?.checkIn || !shiftStartStr) return false;
+    const [inH, inM] = String(r.checkIn).split(':').map(Number);
+    const [stH, stM] = String(shiftStartStr).split(':').map(Number);
+    if (Number.isNaN(inH) || Number.isNaN(inM) || Number.isNaN(stH) || Number.isNaN(stM)) return false;
+    return (inH * 60 + inM) > (stH * 60 + stM + graceMins);
+  }).length;
 
   const totalWorkingHours = summaryData && summaryData.totalWorkingHours != null
     ? Number(summaryData.totalWorkingHours)
@@ -1453,6 +1553,7 @@ export const computeWorkingDaysStats = ({
     leaveDays,
     holidaysCount,
     weeklyOffsCount,
+    lateArrivalsCount,
     totalWorkingHours,
     totalOvertimeHours,
     attendancePercentage
@@ -1460,20 +1561,23 @@ export const computeWorkingDaysStats = ({
 };
 
 export const ATTENDANCE_CALENDAR_SCOPED_CSS = `
-  .attendance-root .calendar-day-future { background: #f8fafc; border-color: #e2e8f0; opacity: 0.72; }
+  .attendance-root .calendar-day-future { background: #ffffff; border-color: #e2e8f0; }
   .attendance-root .calendar-day-present { background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%); border-color: #6ee7b7; }
   .attendance-root .calendar-day-present .calendar-day-indicator, .attendance-root .legend-color.present-color { background: #10b981; }
   .attendance-root .calendar-day-absent { background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%); border-color: #fca5a5; }
   .attendance-root .calendar-day-absent .calendar-day-indicator, .attendance-root .legend-color.absent-color { background: #ef4444; }
-  .attendance-root .calendar-day-halfday { background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%); border-color: #fcd34d; }
-  .attendance-root .calendar-day-halfday .calendar-day-indicator, .attendance-root .legend-color.halfday-color { background: #f59e0b; }
+  .attendance-root .calendar-day-halfday { background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%); border-color: #fdba74; }
+  .attendance-root .calendar-day-halfday .calendar-day-indicator, .attendance-root .legend-color.halfday-color { background: #f97316; }
   .attendance-root .calendar-day-leave { background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%); border-color: #93c5fd; }
   .attendance-root .calendar-day-leave .calendar-day-indicator, .attendance-root .legend-color.leave-color { background: #3b82f6; }
+  .attendance-root .calendar-day-pending-leave { background: linear-gradient(135deg, #fefce8 0%, #fef08a 100%); border-color: #facc15; }
+  .attendance-root .calendar-day-pending-leave .calendar-day-indicator, .attendance-root .legend-color.pending-leave-color { background: #eab308; }
   .attendance-root .calendar-day-holiday { background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%); border-color: #c4b5fd; }
   .attendance-root .calendar-day-holiday .calendar-day-indicator, .attendance-root .legend-color.holiday-color { background: #8b5cf6; }
   .attendance-root .calendar-day-weekend { background: #e2e8f0; border-color: #94a3b8; }
   .attendance-root .calendar-day-weekend .calendar-day-number { color: #334155; font-weight: 600; }
   .attendance-root .calendar-day-weekend .calendar-day-indicator, .attendance-root .legend-color.weekend-color { background: #64748b; }
+  .attendance-root .legend-color.future-color { background: #ffffff; border: 1.5px solid #cbd5e1; }
   .attendance-root .attendance-calendar-toggle {
     background: transparent;
     border: none;
@@ -1495,13 +1599,46 @@ export const ATTENDANCE_CALENDAR_SCOPED_CSS = `
     width: 28px;
     height: 28px;
     border-radius: 8px;
-    background: #eef2ff;
-    color: #4f46e5;
+    background: #fdf2f8;
+    color: #9d174d;
     transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease;
   }
   .attendance-root .attendance-calendar-chevron.is-open {
     transform: rotate(180deg);
-    background: #e0e7ff;
+    background: #fce7f3;
+  }
+  .attendance-root .att-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .attendance-root .att-kpi-card {
+    background: #ffffff;
+    border: 1px solid #f1e4e8;
+    border-top: 3px solid #9d174d;
+    border-radius: 12px;
+    padding: 13px 14px;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-width: 0;
+  }
+  .attendance-root .att-kpi-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 16px rgba(157, 23, 77, 0.1);
+  }
+  @media (max-width: 960px) {
+    .attendance-root .att-kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 520px) {
+    .attendance-root .att-kpi-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
   .attendance-root .attendance-calendar-collapse {
     max-height: 0;

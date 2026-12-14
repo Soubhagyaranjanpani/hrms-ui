@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import axios from 'axios';
-import { FaSearch, FaCalendarAlt, FaCheckCircle, FaTimesCircle, FaClock, FaUmbrellaBeach, FaChevronLeft, FaChevronRight, FaChevronDown, FaEye, FaHistory } from 'react-icons/fa';
+import { FaSearch, FaCalendarAlt, FaCheckCircle, FaTimesCircle, FaClock, FaUmbrellaBeach, FaChevronLeft, FaChevronRight, FaChevronDown, FaEye, FaHistory, FaCalendarCheck, FaExclamationTriangle } from 'react-icons/fa';
 import { BASE_URL, API_ENDPOINTS, STORAGE_KEYS } from '../config/api.config';
 import { toast, ToastContainer } from '../components/Toast';
 import {
@@ -9,8 +9,18 @@ import {
   extractBackendErrorMessage,
   formatBackendStatusLabel,
   computeWorkingDaysStats,
+  getRosterAssignments,
+  getShiftSystemSettings,
   ATTENDANCE_CALENDAR_SCOPED_CSS
 } from '../utils/rosterUtils';
+import {
+  resolveCalendarDayStatus,
+  findMatchingHolidayForEmployee,
+  isDateWeeklyOffForEmployee,
+  indexLeavesByDate,
+  CALENDAR_STATUS_META,
+  normalizeYMD
+} from '../utils/calendarPolicyUtils';
 
 const normalizeDate = (d) => {
   if (!d) return '';
@@ -65,6 +75,9 @@ const MyAttendance = ({ user }) => {
   const [myRawRecords, setMyRawRecords] = useState([]);
   const [backendSummary, setBackendSummary] = useState(null);
   const [myShift, setMyShift] = useState(null);
+  const [activePolicy, setActivePolicy] = useState(null);
+  const [holidays, setHolidays] = useState([]);
+  const [myLeaves, setMyLeaves] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -155,7 +168,7 @@ const MyAttendance = ({ user }) => {
       const targetMonthNum = selectedMonth + 1;
       const targetYearNum = selectedYear;
 
-      const [myRes, dashRes, sumRes, shiftRes] = await Promise.allSettled([
+      const [myRes, dashRes, sumRes, shiftRes, policyRes, holidayRes, leavesRes] = await Promise.allSettled([
         axios.get(API_ENDPOINTS.GET_MY_ATTENDANCE, getAuthConfig()),
         axios.get(API_ENDPOINTS.GET_DASHBOARD, {
           params: { month: targetMonthNum, year: targetYearNum },
@@ -165,10 +178,27 @@ const MyAttendance = ({ user }) => {
           params: { month: targetMonthNum, year: targetYearNum },
           ...getAuthConfig()
         }),
-        axios.get(API_ENDPOINTS.GET_MY_SHIFT, getAuthConfig())
+        axios.get(API_ENDPOINTS.GET_MY_SHIFT, getAuthConfig()),
+        axios.get(API_ENDPOINTS.GET_ACTIVE_POLICY, getAuthConfig()),
+        axios.get(API_ENDPOINTS.GET_ALL_HOLIDAYS, getAuthConfig()),
+        axios.get(API_ENDPOINTS.GET_MY_LEAVES, getAuthConfig())
       ]);
 
       if (seq !== requestSeqRef.current) return;
+
+      if (policyRes.status === 'fulfilled' && policyRes.value?.data) {
+        const pData = policyRes.value.data?.response || policyRes.value.data?.data || policyRes.value.data;
+        const validPol = pData && typeof pData === 'object' && !Array.isArray(pData) && (pData.weeklyOffPolicy || pData.weeklyOffs || pData.id || pData.shiftStart);
+        setActivePolicy(validPol ? pData : null);
+      }
+      if (holidayRes.status === 'fulfilled' && holidayRes.value?.data) {
+        const hRaw = holidayRes.value.data?.response || holidayRes.value.data?.data || holidayRes.value.data;
+        setHolidays(Array.isArray(hRaw) ? hRaw : []);
+      }
+      if (leavesRes.status === 'fulfilled' && leavesRes.value?.data) {
+        const lRaw = leavesRes.value.data?.response || leavesRes.value.data?.data || leavesRes.value.data;
+        setMyLeaves(Array.isArray(lRaw) ? lRaw : []);
+      }
 
       let resolvedShift = null;
       if (shiftRes.status === 'fulfilled') {
@@ -297,9 +327,13 @@ const MyAttendance = ({ user }) => {
     };
 
     window.addEventListener('hrms_attendance_updated', handleSync);
+    window.addEventListener('hrms_leave_updated', handleSync);
+    window.addEventListener('hrms_active_policy_updated', handleSync);
 
     return () => {
       window.removeEventListener('hrms_attendance_updated', handleSync);
+      window.removeEventListener('hrms_leave_updated', handleSync);
+      window.removeEventListener('hrms_active_policy_updated', handleSync);
     };
   }, [fetchAttendance]);
 
@@ -334,69 +368,82 @@ const MyAttendance = ({ user }) => {
     return normalizeDate(dateStr) > getTodayStr();
   };
 
+  const rosterMap = useMemo(() => {
+    void records;
+    void myShift;
+    return getRosterAssignments();
+  }, [records, myShift]);
+  const shiftSystemSettings = useMemo(() => {
+    void records;
+    return getShiftSystemSettings();
+  }, [records]);
+  const { approvedMap: approvedLeaveMap } = useMemo(() => indexLeavesByDate(myLeaves), [myLeaves]);
+
+  const getResolvedCalendarDay = (dateStr) => {
+    const cleanDate = normalizeYMD(dateStr);
+    const record = getAttendanceForDate(cleanDate);
+    const dashRec = dashRawRecords.find(r => normalizeYMD(r.date || r.attendanceDate) === cleanDate) || null;
+    const empId = user?.employeeId || user?.id || '';
+    const isWeeklyOff = isDateWeeklyOffForEmployee({
+      dateStr: cleanDate,
+      employeeId: empId,
+      rosterMap,
+      activePolicy,
+      shiftSystemSettings,
+    });
+    const holiday = findMatchingHolidayForEmployee({
+      dateStr: cleanDate,
+      holidays,
+      employee: user,
+    });
+    const approvedLeave = approvedLeaveMap.get(cleanDate) || null;
+
+    return resolveCalendarDayStatus({
+      dateStr: cleanDate,
+      todayStr: getTodayStr(),
+      joiningDate,
+      attendanceRecord: record,
+      dashboardRecord: dashRec,
+      approvedLeave,
+      holiday,
+      isWeeklyOff,
+      mode: 'attendance',
+    });
+  };
+
   const getDateStatusClass = (dateStr) => {
-    const record = getAttendanceForDate(dateStr);
-    if (!record) return '';
+    const resolved = getResolvedCalendarDay(dateStr);
+    if (!resolved || resolved.isBeforeJoining) return '';
+    if (resolved.status === 'UPCOMING') return '';
 
-    const status = normalizeStatus(record.status, record.checkIn);
-    const isScheduledOffOrLeave = status === 'WEEKEND' || status === 'HOLIDAY' || status === 'LEAVE';
-
-    if (isFutureDate(dateStr) && !isScheduledOffOrLeave) return '';
-
-    const hasWorked =
-      record.status === 'PRESENT' ||
-      record.status === 'HALF_DAY' ||
-      record.status === 'LEAVE' ||
-      record.status === 'HOLIDAY' ||
-      record.status === 'WEEKEND' ||
-      record.onSite ||
-      Boolean(record.checkIn);
-
-    if (joiningDate && normalizeDate(dateStr) < normalizeDate(joiningDate) && !hasWorked) {
-      return '';
-    }
+    const normalizedResolvedStatus =
+      resolved.status === 'WEEKLY_OFF' ? 'WEEKEND' :
+      resolved.status === 'APPROVED_LEAVE' ? 'LEAVE' :
+      resolved.status === 'ON_DUTY' ? 'PRESENT' :
+      resolved.status;
 
     if (statusFilter !== 'all') {
-      if (status.toLowerCase() !== statusFilter.toLowerCase()) {
+      if (normalizedResolvedStatus.toLowerCase() !== statusFilter.toLowerCase()) {
         return '';
       }
     }
 
-    switch (status) {
-      case 'PRESENT': return 'calendar-day-present';
-      case 'ABSENT': return 'calendar-day-absent';
-      case 'LEAVE': return 'calendar-day-leave';
-      case 'WEEKEND': return 'calendar-day-weekend';
-      case 'HALF_DAY': return 'calendar-day-halfday';
-      case 'HOLIDAY': return 'calendar-day-holiday';
-      default: return '';
-    }
+    return CALENDAR_STATUS_META[resolved.status]?.cssClass || '';
   };
 
   const getStatusTooltip = (dateStr) => {
+    const resolved = getResolvedCalendarDay(dateStr);
     const record = getAttendanceForDate(dateStr);
-    const status = record ? normalizeStatus(record.status, record.checkIn) : '';
-    const hasWorked = record && (
-      status === 'PRESENT' ||
-      status === 'HALF_DAY' ||
-      status === 'LEAVE' ||
-      status === 'HOLIDAY' ||
-      status === 'WEEKEND' ||
-      record.onSite ||
-      Boolean(record.checkIn)
-    );
-    if (joiningDate && normalizeDate(dateStr) < normalizeDate(joiningDate) && !hasWorked) {
-      return 'Not Joined Yet';
+    if (resolved.isBeforeJoining) return 'Not Joined Yet';
+    if (resolved.status === 'WEEKLY_OFF') return 'Weekly Off (Configured Schedule)';
+    if (resolved.status === 'HOLIDAY') return resolved.label || 'Company Holiday';
+    if (resolved.status === 'APPROVED_LEAVE') return resolved.label || 'Approved Leave';
+    if (resolved.status === 'UPCOMING') return 'Upcoming Working Day';
+    if (resolved.workingHours > 0) {
+      return `${resolved.label} - ${Number(resolved.workingHours).toFixed(1)} hrs`;
     }
-    if (status === 'WEEKEND') return 'Weekly Off (Weekend)';
-    if (status === 'HOLIDAY') return 'Company Holiday';
-    if (status === 'LEAVE') return record.leaveType ? `LEAVE (${record.leaveType})` : 'Approved Leave';
-    if (isFutureDate(dateStr)) return 'Future date - No data yet';
-    if (!record) return 'No record';
-    if (record.hours > 0) {
-      return `${record.status} - ${Number(record.hours).toFixed(1)} hrs`;
-    }
-    return record.status;
+    if (!record && resolved.status === 'ABSENT') return 'Absent';
+    return resolved.label || 'No record';
   };
 
   const renderCalendar = () => {
@@ -451,7 +498,13 @@ const MyAttendance = ({ user }) => {
     month: selectedMonth + 1,
     year: selectedYear,
     todayYMD: getTodayStr(),
-    joiningDate
+    joiningDate,
+    activePolicy,
+    holidays,
+    rosterMap,
+    employee: user,
+    shiftSystemSettings,
+    activeShift: myShift
   });
 
   // Month records excluding future/unmarked PENDING placeholders for clean 5-row paginated history
@@ -599,81 +652,106 @@ const MyAttendance = ({ user }) => {
           </div>
         )}
 
-        {/* Summary Cards - Verified Backend Totals */}
+        {/* Summary Cards - 4x2 Compact KPI Grid */}
         {!errorMsg && (
-          <div className="summary-grid" style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-            gap: '12px',
-            marginBottom: '20px'
-          }}>
+          <div className="att-kpi-grid">
             {loading ? (
-              Array.from({ length: 6 }).map((_, idx) => (
-                <div key={idx} className="stat-card attendance-stat attendance-skeleton" style={{ padding: '14px', height: '92px' }} />
+              Array.from({ length: 8 }).map((_, idx) => (
+                <div key={idx} className="att-kpi-card attendance-skeleton" style={{ height: '88px' }} />
               ))
             ) : (
               <>
-                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-                  <div className="stat-label" style={{ fontSize: '11px' }}>
-                    <FaCalendarAlt size={11} style={{ marginRight: '4px' }} />
+                <div className="att-kpi-card">
+                  <div className="stat-label" style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>
+                    <FaCalendarAlt size={11} style={{ marginRight: '5px', color: '#9d174d' }} />
                     Working Days
                   </div>
-                  <div className="stat-value total" style={{ fontSize: '24px' }}>
+                  <div className="stat-value total" style={{ fontSize: '22px', fontWeight: 800, color: '#0f172a', margin: '4px 0' }}>
                     {workingStats.scheduledWorkingDays != null ? workingStats.scheduledWorkingDays : 'N/A'}
                   </div>
-                  <div className="stat-trend" style={{ fontSize: '10px' }}>
-                    {workingStats.elapsedWorkingDays != null ? `${workingStats.elapsedWorkingDays} elapsed to date` : 'Calendar unavailable'}
+                  <div className="stat-trend" style={{ fontSize: '11px', color: '#64748b' }}>
+                    {workingStats.elapsedWorkingDays != null ? `${workingStats.elapsedWorkingDays} elapsed` : 'Policy calendar'}
                   </div>
                 </div>
 
-                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-                  <div className="stat-label" style={{ fontSize: '11px' }}>
-                    <FaCheckCircle size={11} style={{ marginRight: '4px' }} />
-                    Present
+                <div className="att-kpi-card" style={{ borderTopColor: '#15803d' }}>
+                  <div className="stat-label" style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>
+                    <FaCheckCircle size={11} style={{ marginRight: '5px', color: '#15803d' }} />
+                    Present Days
                   </div>
-                  <div className="stat-value present" style={{ fontSize: '24px' }}>{workingStats.presentDays}</div>
-                  <div className="stat-trend" style={{ fontSize: '10px' }}>
-                    {workingStats.attendancePercentage != null ? `${workingStats.attendancePercentage}% of elapsed` : 'N/A'}
+                  <div className="stat-value present" style={{ fontSize: '22px', fontWeight: 800, color: '#15803d', margin: '4px 0' }}>
+                    {workingStats.presentDays}
                   </div>
-                </div>
-
-                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-                  <div className="stat-label" style={{ fontSize: '11px' }}>
-                    <FaClock size={11} style={{ marginRight: '4px' }} />
-                    Half Day
-                  </div>
-                  <div className="stat-value late" style={{ fontSize: '24px', color: '#d97706' }}>{workingStats.halfDays}</div>
-                  <div className="stat-trend" style={{ fontSize: '10px' }}>Partial attendance</div>
-                </div>
-
-                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-                  <div className="stat-label" style={{ fontSize: '11px' }}>
-                    <FaUmbrellaBeach size={11} style={{ marginRight: '4px' }} />
-                    Approved Leave
-                  </div>
-                  <div className="stat-value" style={{ fontSize: '24px', color: '#3b82f6' }}>{workingStats.leaveDays}</div>
-                  <div className="stat-trend" style={{ fontSize: '10px' }}>
-                    {workingStats.holidaysCount != null ? `${workingStats.holidaysCount} Hol · ${workingStats.weeklyOffsCount} Off` : 'Policy calendar'}
+                  <div className="stat-trend" style={{ fontSize: '11px', color: '#64748b' }}>
+                    {workingStats.attendancePercentage != null ? `${workingStats.attendancePercentage}% of elapsed` : `${Number(workingStats.totalWorkingHours || 0).toFixed(1)}h worked`}
                   </div>
                 </div>
 
-                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-                  <div className="stat-label" style={{ fontSize: '11px' }}>
-                    <FaTimesCircle size={11} style={{ marginRight: '4px' }} />
-                    Absent
+                <div className="att-kpi-card" style={{ borderTopColor: '#b91c1c' }}>
+                  <div className="stat-label" style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>
+                    <FaTimesCircle size={11} style={{ marginRight: '5px', color: '#b91c1c' }} />
+                    Absent Days
                   </div>
-                  <div className="stat-value absent" style={{ fontSize: '24px' }}>{workingStats.absentDays}</div>
-                  <div className="stat-trend" style={{ fontSize: '10px' }}>Excludes future days</div>
+                  <div className="stat-value absent" style={{ fontSize: '22px', fontWeight: 800, color: '#b91c1c', margin: '4px 0' }}>
+                    {workingStats.absentDays}
+                  </div>
+                  <div className="stat-trend" style={{ fontSize: '11px', color: '#64748b' }}>Excludes future &amp; off days</div>
                 </div>
 
-                <div className="stat-card attendance-stat" style={{ padding: '14px' }}>
-                  <div className="stat-label" style={{ fontSize: '11px' }}>
-                    <FaClock size={11} style={{ marginRight: '4px' }} />
-                    Working Hours
+                <div className="att-kpi-card" style={{ borderTopColor: '#d97706' }}>
+                  <div className="stat-label" style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>
+                    <FaClock size={11} style={{ marginRight: '5px', color: '#d97706' }} />
+                    Half Days
                   </div>
-                  <div className="stat-value hours" style={{ fontSize: '24px' }}>{Number(workingStats.totalWorkingHours || 0).toFixed(1)}</div>
-                  <div className="stat-trend" style={{ fontSize: '10px' }}>
-                    Overtime: {Number(workingStats.totalOvertimeHours || 0).toFixed(1)} hrs
+                  <div className="stat-value late" style={{ fontSize: '22px', fontWeight: 800, color: '#d97706', margin: '4px 0' }}>
+                    {workingStats.halfDays}
+                  </div>
+                  <div className="stat-trend" style={{ fontSize: '11px', color: '#64748b' }}>Partial attendance</div>
+                </div>
+
+                <div className="att-kpi-card" style={{ borderTopColor: '#1d4ed8' }}>
+                  <div className="stat-label" style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>
+                    <FaUmbrellaBeach size={11} style={{ marginRight: '5px', color: '#1d4ed8' }} />
+                    Leave Days
+                  </div>
+                  <div className="stat-value" style={{ fontSize: '22px', fontWeight: 800, color: '#1d4ed8', margin: '4px 0' }}>
+                    {workingStats.leaveDays}
+                  </div>
+                  <div className="stat-trend" style={{ fontSize: '11px', color: '#64748b' }}>Approved leaves</div>
+                </div>
+
+                <div className="att-kpi-card" style={{ borderTopColor: '#475569' }}>
+                  <div className="stat-label" style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>
+                    <FaCalendarCheck size={11} style={{ marginRight: '5px', color: '#475569' }} />
+                    Weekly Offs
+                  </div>
+                  <div className="stat-value" style={{ fontSize: '22px', fontWeight: 800, color: '#475569', margin: '4px 0' }}>
+                    {workingStats.weeklyOffsCount != null ? workingStats.weeklyOffsCount : 0}
+                  </div>
+                  <div className="stat-trend" style={{ fontSize: '11px', color: '#64748b' }}>Policy / Roster schedule</div>
+                </div>
+
+                <div className="att-kpi-card" style={{ borderTopColor: '#6d28d9' }}>
+                  <div className="stat-label" style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>
+                    <FaCalendarAlt size={11} style={{ marginRight: '5px', color: '#6d28d9' }} />
+                    Holidays
+                  </div>
+                  <div className="stat-value" style={{ fontSize: '22px', fontWeight: 800, color: '#6d28d9', margin: '4px 0' }}>
+                    {workingStats.holidaysCount != null ? workingStats.holidaysCount : 0}
+                  </div>
+                  <div className="stat-trend" style={{ fontSize: '11px', color: '#64748b' }}>Company holidays</div>
+                </div>
+
+                <div className="att-kpi-card" style={{ borderTopColor: '#9d174d' }}>
+                  <div className="stat-label" style={{ fontSize: '11px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>
+                    <FaExclamationTriangle size={11} style={{ marginRight: '5px', color: '#9d174d' }} />
+                    Late Arrivals
+                  </div>
+                  <div className="stat-value" style={{ fontSize: '22px', fontWeight: 800, color: '#9d174d', margin: '4px 0' }}>
+                    {workingStats.lateArrivalsCount != null ? workingStats.lateArrivalsCount : 0}
+                  </div>
+                  <div className="stat-trend" style={{ fontSize: '11px', color: '#64748b' }}>
+                    {Number(workingStats.totalWorkingHours || 0).toFixed(1)}h total · OT {Number(workingStats.totalOvertimeHours || 0).toFixed(1)}h
                   </div>
                 </div>
               </>

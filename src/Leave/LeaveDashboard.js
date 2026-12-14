@@ -1,682 +1,1004 @@
-
-
-
-
-
-
-
-
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import axios from 'axios';
-import { 
-  FaCalendarAlt, 
-  FaCheckCircle, 
-  FaTimesCircle, 
-  FaClock, 
-  FaUserCheck, 
-  FaUsers, 
-  FaChartLine,
-  FaChevronLeft,
-  FaChevronRight,
-  FaEye,
-  FaFilter,
+import {
+  FaClock,
+  FaUsers,
+  FaCalendarAlt,
+  FaCog,
   FaSync,
-  FaUserCircle,
-  FaUmbrellaBeach
+  FaExclamationTriangle,
+  FaShieldAlt,
+  FaWallet,
+  FaUndo,
 } from 'react-icons/fa';
-import { API_ENDPOINTS, STORAGE_KEYS } from '../config/api.config';
 import { toast, ToastContainer } from '../components/Toast';
 import LoadingSpinner from '../components/LoadingSpinner';
+import LeaveManagement from './LeaveManagement';
+import LeavePolicy from './LeavePolicy';
+import LeaveBalanceManager from './LeaveBalanceManager';
+import {
+  LEAVE_API,
+  getLeaveAuthHeaders,
+  getNormalizedLeaveRole,
+  unwrapApiData,
+  extractApiErrorMessage,
+  formatLeaveTypeLabel,
+  formatDisplayDate,
+  toDateOnlyString,
+} from './leaveApi';
+import {
+  LeaveApprovalModal,
+  ScopedLeaveTable,
+  TeamCalendarAndOverlaps,
+  StatusBadge,
+} from './LeaveTeamPanels';
 
-const LeaveDashboard = () => {
-  const [loading, setLoading] = useState(false);
+const LeaveDashboard = ({ user }) => {
+  const role = getNormalizedLeaveRole(user);
+
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [dashboardData, setDashboardData] = useState({
+
+  const [dashboard, setDashboard] = useState({
     myLeaves: [],
     teamLeaves: [],
-    allLeaves: [],
     pendingApprovals: [],
-    stats: null
-  });
-  const [userRole, setUserRole] = useState('');
-  const [activeTab, setActiveTab] = useState('myLeaves');
-  const [page, setPage] = useState(0);
-  const [size] = useState(10);
-  const [selectedStatus, setSelectedStatus] = useState('all');
-  const [currentMonth, setCurrentMonth] = useState(new Date());
-  const [calendarView, setCalendarView] = useState(true); // Toggle between calendar and table
-
-  const getAuthConfig = () => ({
-    headers: { 
-      Authorization: `Bearer ${localStorage.getItem(STORAGE_KEYS.JWT_TOKEN)}`,
-      'Content-Type': 'application/json'
-    }
+    allLeaves: [],
+    missingApproverLeaves: [],
+    taskOverlaps: [],
+    stats: null,
   });
 
-  const formatDate = (dateString) => {
-    if (!dateString) return '--';
-    try {
-      const date = new Date(dateString);
-      return date.toLocaleDateString('en-US', { 
-        day: '2-digit', 
-        month: 'short', 
-        year: 'numeric' 
-      });
-    } catch (error) {
-      return dateString;
-    }
-  };
+  const [overview, setOverview] = useState({
+    items: [],
+    page: 0,
+    size: 5,
+    totalElements: 0,
+    totalPages: 0,
+    summary: null,
+    missingApproverCount: 0,
+  });
 
-  const fetchDashboard = async (showRefreshMessage = false) => {
-    if (showRefreshMessage) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
-    
-    try {
-      const response = await axios.get(API_ENDPOINTS.LEAVE_DASHBOARD, {
-        params: { page, size },
-        ...getAuthConfig()
-      });
-      
-      if (Number(response.data?.status) >= 400) throw new Error(response.data.message || 'Dashboard failed');
-      const data = response.data?.response || response.data;
-      
-      if (data) {
-        setDashboardData({
-          myLeaves: data.myLeaves || [],
-          teamLeaves: data.teamLeaves || [],
-          allLeaves: data.allLeaves || [],
-          pendingApprovals: data.pendingApprovals || [],
-          stats: data.stats || null
-        });
-        
-        setUserRole((localStorage.getItem(STORAGE_KEYS.ROLE) || '').trim().toUpperCase().replace(/^ROLE_/, ''));
+  const [branches, setBranches] = useState([]);
+  const [departments, setDepartments] = useState([]);
+  const [employees, setEmployees] = useState([]);
+  const [holidays, setHolidays] = useState([]);
+  const [calendarLeaves, setCalendarLeaves] = useState([]);
+  const [attendanceRecords, setAttendanceRecords] = useState([]);
+  const [activePolicy, setActivePolicy] = useState(null);
+  const [myBalanceSummary, setMyBalanceSummary] = useState(null);
+  const [showMissingApproverModal, setShowMissingApproverModal] = useState(false);
 
-        if (showRefreshMessage) {
-          toast.success('Success', 'Dashboard refreshed successfully');
-        }
+  const [filters, setFilters] = useState({
+    branchId: '',
+    departmentId: '',
+    employeeId: '',
+    leaveTypeId: '',
+    status: '',
+    startDate: '',
+    endDate: '',
+    search: '',
+    page: 1,
+    size: 5,
+  });
+
+  const [activeTab, setActiveTab] = useState(() => {
+    if (role === 'MANAGER') return 'pending';
+    if (role === 'HR') return 'pending';
+    if (role === 'ADMIN') return 'overview';
+    return 'my';
+  });
+
+  const [modalState, setModalState] = useState({
+    open: false,
+    type: null,
+    leave: null,
+    remarks: '',
+    submitting: false,
+  });
+
+  const loadReferenceData = useCallback(async () => {
+    const headers = getLeaveAuthHeaders();
+    const [brRes, deptRes, holRes, empRes, polRes] = await Promise.all([
+      axios.get(LEAVE_API.GET_ACTIVE_BRANCHES, { headers }).catch(() => ({ data: [] })),
+      axios.get(LEAVE_API.GET_ACTIVE_DEPARTMENTS, { headers }).catch(() => ({ data: [] })),
+      axios.get(LEAVE_API.GET_ALL_HOLIDAYS, { headers }).catch(() => ({ data: [] })),
+      axios.get(LEAVE_API.EMPLOYEES_DROPDOWN, { headers }).catch(() => ({ data: [] })),
+      axios.get(LEAVE_API.GET_ACTIVE_POLICY, { headers }).catch(() => ({ data: null })),
+    ]);
+
+    const br = unwrapApiData(brRes.data);
+    const dept = unwrapApiData(deptRes.data);
+    const hol = unwrapApiData(holRes.data);
+    const emps = unwrapApiData(empRes.data);
+    const pol = polRes?.data ? unwrapApiData(polRes.data) : null;
+
+    setBranches(Array.isArray(br) ? br : []);
+    setDepartments(Array.isArray(dept) ? dept : []);
+    setHolidays(Array.isArray(hol) ? hol : []);
+    setEmployees(Array.isArray(emps) ? emps : []);
+    setActivePolicy(pol && typeof pol === 'object' ? pol : null);
+  }, []);
+
+  const loadRoleDashboard = useCallback(
+    async (isRefresh = false) => {
+      if (role === 'EMPLOYEE') {
+        setLoading(false);
+        return;
       }
-    } catch (error) {
-      console.error('Error fetching dashboard:', error);
-      const message = error.response?.data?.message || 'Failed to fetch dashboard data';
-      toast.error('Error', message);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  };
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+
+      try {
+        const headers = getLeaveAuthHeaders();
+        const now = new Date();
+        const calStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        const calEnd = new Date(now.getFullYear(), now.getMonth() + 2, 0);
+
+        const selectedEmpObj = filters.employeeId
+          ? employees.find((e) => String(e.id) === String(filters.employeeId))
+          : null;
+        const effectiveSearch = filters.search.trim() || selectedEmpObj?.name || undefined;
+
+        const requests = [
+          axios.get(LEAVE_API.LEAVE_DASHBOARD, { headers, params: { page: 0, size: 50 } }),
+          axios.get(LEAVE_API.CALENDAR_EVENTS, {
+            headers,
+            params: {
+              startDate: toDateOnlyString(calStart),
+              endDate: toDateOnlyString(calEnd),
+            },
+          }),
+          axios
+            .get(LEAVE_API.GET_ALL_ATTENDANCE, {
+              headers,
+              params: {
+                startDate: toDateOnlyString(calStart),
+                endDate: toDateOnlyString(calEnd),
+                ...(filters.branchId ? { branchId: filters.branchId } : {}),
+                ...(filters.departmentId ? { departmentId: filters.departmentId } : {}),
+              },
+            })
+            .catch(() => ({ data: [] })),
+        ];
+
+        if (role === 'HR' || role === 'ADMIN') {
+          requests.push(
+            axios.get(LEAVE_API.LEAVE_OVERVIEW, {
+              headers,
+              params: {
+                page: filters.page,
+                size: filters.size,
+                status: filters.status || undefined,
+                branchId: filters.branchId || undefined,
+                departmentId: filters.departmentId || undefined,
+                leaveTypeId: filters.leaveTypeId || undefined,
+                startDate: filters.startDate || undefined,
+                endDate: filters.endDate || undefined,
+                search: effectiveSearch,
+              },
+            })
+          );
+        }
+
+        const [dashRes, calRes, attRes, ovRes] = await Promise.all(requests);
+        const dashData = unwrapApiData(dashRes.data);
+        setDashboard({
+          myLeaves: dashData?.myLeaves || [],
+          teamLeaves: dashData?.teamLeaves || [],
+          pendingApprovals: dashData?.pendingApprovals || [],
+          allLeaves: dashData?.allLeaves || [],
+          missingApproverLeaves: dashData?.missingApproverLeaves || [],
+          taskOverlaps: dashData?.taskOverlaps || [],
+          stats: dashData?.stats || null,
+        });
+
+        const calData = unwrapApiData(calRes.data);
+        setCalendarLeaves(Array.isArray(calData) ? calData : []);
+
+        const attData = unwrapApiData(attRes?.data);
+        setAttendanceRecords(Array.isArray(attData) ? attData : []);
+
+        if (ovRes) {
+          const ovData = unwrapApiData(ovRes.data);
+          setOverview({
+            items: ovData?.items || [],
+            page: ovData?.page ?? 0,
+            size: ovData?.size ?? filters.size,
+            totalElements: ovData?.totalElements ?? 0,
+            totalPages: ovData?.totalPages ?? 0,
+            summary: ovData?.summary || null,
+            missingApproverCount: ovData?.missingApproverCount ?? 0,
+          });
+        }
+
+        if (isRefresh) {
+          toast.success('Refreshed', 'Leave dashboard updated');
+        }
+      } catch (error) {
+        toast.error('Error', extractApiErrorMessage(error, 'Failed to load leave dashboard'));
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [role, filters, employees]
+  );
 
   useEffect(() => {
-    fetchDashboard();
-  }, [page, size]);
+    setActiveTab((prev) => {
+      if (role === 'MANAGER' && !['pending', 'team', 'calendar', 'balances'].includes(prev)) return 'pending';
+      if (role === 'HR' && !['pending', 'overview', 'calendar', 'balances', 'policies'].includes(prev)) return 'pending';
+      if (role === 'ADMIN' && !['overview', 'calendar'].includes(prev)) return 'overview';
+      return prev;
+    });
+  }, [role]);
 
-  const getStatusColor = (status) => {
-    switch(status?.toUpperCase()) {
-      case 'APPROVED': return '#10b981';
-      case 'PENDING': return '#f59e0b';
-      case 'PENDING_L2': return '#f59e0b';
-      case 'REJECTED': return '#ef4444';
-      case 'CANCELLED': return '#6b7280';
-      default: return '#8b92b8';
+  useEffect(() => {
+    loadReferenceData();
+  }, [loadReferenceData]);
+
+  useEffect(() => {
+    loadRoleDashboard(false);
+  }, [loadRoleDashboard]);
+
+  useEffect(() => {
+    if (activeTab !== 'balances' || role !== 'MANAGER') return;
+    const headers = getLeaveAuthHeaders();
+    axios
+      .get(LEAVE_API.MY_BALANCES, { headers })
+      .then((res) => {
+        const b = unwrapApiData(res.data);
+        setMyBalanceSummary(b && typeof b === 'object' ? b : null);
+      })
+      .catch(() => {});
+  }, [activeTab, role]);
+
+  useEffect(() => {
+    const syncHandler = () => {
+      loadReferenceData();
+      loadRoleDashboard(false);
+    };
+    window.addEventListener('hrms_active_policy_updated', syncHandler);
+    window.addEventListener('hrms_attendance_updated', syncHandler);
+    return () => {
+      window.removeEventListener('hrms_active_policy_updated', syncHandler);
+      window.removeEventListener('hrms_attendance_updated', syncHandler);
+    };
+  }, [loadReferenceData, loadRoleDashboard]);
+
+  const visibleDepartments = useMemo(() => {
+    if (!filters.branchId) return departments;
+    return departments.filter((d) => String(d.branchId ?? d.branch?.id ?? '') === String(filters.branchId));
+  }, [departments, filters.branchId]);
+
+  const scopedEmployeesForFilter = useMemo(() => {
+    if (role === 'MANAGER') {
+      const teamMap = new Map();
+      [...(dashboard.teamLeaves || []), ...(dashboard.pendingApprovals || [])].forEach((l) => {
+        if (l?.employeeId != null) {
+          const full = employees.find((e) => String(e.id) === String(l.employeeId));
+          teamMap.set(String(l.employeeId), {
+            id: l.employeeId,
+            name: full?.name || l.employeeName,
+            departmentId: full?.departmentId || null,
+            departmentName: full?.departmentName || l.departmentName || '-',
+            branchId: full?.branchId || null,
+            branchName: full?.branchName || l.branchName || '-',
+          });
+        }
+      });
+      return Array.from(teamMap.values());
     }
-  };
+    return employees.filter((e) => {
+      if (filters.branchId && String(e.branchId ?? e.branch?.id ?? '') !== String(filters.branchId)) return false;
+      if (filters.departmentId && String(e.departmentId ?? e.department?.id ?? '') !== String(filters.departmentId)) return false;
+      return true;
+    });
+  }, [role, employees, dashboard.teamLeaves, dashboard.pendingApprovals, filters.branchId, filters.departmentId]);
 
-  const getStatusBgColor = (status) => {
-    switch(status?.toUpperCase()) {
-      case 'APPROVED': return '#d1fae5';
-      case 'PENDING': return '#fed7aa';
-      case 'PENDING_L2': return '#fed7aa';
-      case 'REJECTED': return '#fee2e2';
-      case 'CANCELLED': return '#f3f4f6';
-      default: return '#f0f2ff';
-    }
-  };
-
-  const getStatusIcon = (status) => {
-    switch(status?.toUpperCase()) {
-      case 'APPROVED': return <FaCheckCircle size={12} />;
-      case 'PENDING': return <FaClock size={12} />;
-      case 'PENDING_L2': return <FaClock size={12} />;
-      case 'REJECTED': return <FaTimesCircle size={12} />;
-      default: return <FaCalendarAlt size={12} />;
-    }
-  };
-
-  // Get all leaves for the current tab
-  const getCurrentLeaves = () => {
-    switch(activeTab) {
-      case 'myLeaves':
-        return dashboardData.myLeaves;
-      case 'teamLeaves':
-        return dashboardData.teamLeaves;
-      case 'allLeaves':
-        return dashboardData.allLeaves;
-      case 'pendingApprovals':
-        return dashboardData.pendingApprovals;
-      default:
-        return [];
-    }
-  };
-
-  // Filter leaves by status
-  const filterLeavesByStatus = (leaves) => {
-    if (selectedStatus === 'all') return leaves;
-    return leaves.filter(leave => 
-      leave.status?.toLowerCase() === selectedStatus.toLowerCase()
+  const filteredOverviewItems = useMemo(() => {
+    if (!filters.employeeId) return overview.items;
+    return overview.items.filter(
+      (item) => String(item.employeeId || '') === String(filters.employeeId)
     );
+  }, [overview.items, filters.employeeId]);
+
+  const filterListClient = useCallback(
+    (list) =>
+      (Array.isArray(list) ? list : []).filter((item) => {
+        if (filters.employeeId && String(item.employeeId || '') !== String(filters.employeeId)) return false;
+        if (filters.status && String(item.status || '').toUpperCase() !== String(filters.status).toUpperCase()) return false;
+        if (filters.leaveTypeId && String(item.leaveTypeId || '') !== String(filters.leaveTypeId)) return false;
+        if (filters.startDate && String(item.endDate || item.startDate) < filters.startDate) return false;
+        if (filters.endDate && String(item.startDate || '') > filters.endDate) return false;
+        if (filters.search.trim()) {
+          const q = filters.search.trim().toLowerCase();
+          const name = String(item.employeeName || '').toLowerCase();
+          const code = String(item.employeeCode || '').toLowerCase();
+          if (!name.includes(q) && !code.includes(q)) return false;
+        }
+        return true;
+      }),
+    [filters]
+  );
+
+  const filteredCalendarLeaves = useMemo(() => {
+    const raw = role === 'MANAGER' ? dashboard.teamLeaves : calendarLeaves;
+    return filterListClient(raw);
+  }, [role, dashboard.teamLeaves, calendarLeaves, filterListClient]);
+
+  if (role === 'EMPLOYEE') {
+    return <LeaveManagement user={user} />;
+  }
+
+  const handleOpenAction = (type, leave) => {
+    setModalState({ open: true, type, leave, remarks: '', submitting: false });
   };
 
-  const getFilteredLeaves = () => {
-    return filterLeavesByStatus(getCurrentLeaves());
-  };
-
-  // Calendar generation logic for leave dates
-  const getDaysInMonth = (year, month) => {
-    return new Date(year, month + 1, 0).getDate();
-  };
-
-  const getFirstDayOfMonth = (year, month) => {
-    return new Date(year, month, 1).getDay();
-  };
-
-  const isDateInLeaveRange = (dateStr, leave) => {
-    const checkDate = new Date(dateStr);
-    const startDate = new Date(leave.startDate);
-    const endDate = new Date(leave.endDate);
-    return checkDate >= startDate && checkDate <= endDate;
-  };
-
-  const getLeaveForDate = (dateStr) => {
-    const leaves = getFilteredLeaves();
-    return leaves.find(leave => isDateInLeaveRange(dateStr, leave));
-  };
-
-  const getDateStatusClass = (dateStr) => {
-    const leave = getLeaveForDate(dateStr);
-    if (!leave) return '';
-    
-    switch(leave.status?.toUpperCase()) {
-      case 'APPROVED': return 'calendar-day-present';
-      case 'PENDING': return 'calendar-day-halfday';
-      case 'PENDING_L2': return 'calendar-day-halfday';
-      case 'REJECTED': return 'calendar-day-absent';
-      default: return '';
+  const handleConfirmAction = async () => {
+    if (!modalState.leave) return;
+    if (modalState.type === 'reject' && !modalState.remarks.trim()) {
+      toast.warning('Validation', 'Please provide a rejection reason');
+      return;
     }
-  };
 
-  const getStatusTooltip = (dateStr) => {
-    const leave = getLeaveForDate(dateStr);
-    if (!leave) return 'No leave';
-    return `${leave.employeeName} - ${leave.leaveType} (${leave.status})`;
-  };
-
-  const renderCalendar = () => {
-    const year = currentMonth.getFullYear();
-    const month = currentMonth.getMonth();
-    const daysInMonth = getDaysInMonth(year, month);
-    const firstDay = getFirstDayOfMonth(year, month);
-    const today = new Date().toISOString().split('T')[0];
-    
-    const days = [];
-    
-    for (let i = 0; i < firstDay; i++) {
-      days.push(<div key={`empty-${i}`} className="calendar-day empty"></div>);
-    }
-    
-    for (let day = 1; day <= daysInMonth; day++) {
-      const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      const isToday = dateStr === today;
-      const statusClass = getDateStatusClass(dateStr);
-      const tooltip = getStatusTooltip(dateStr);
-      const hasLeave = !!getLeaveForDate(dateStr);
-      
-      days.push(
-        <div 
-          key={day} 
-          className={`calendar-day ${statusClass} ${isToday ? 'calendar-day-today' : ''}`}
-          title={tooltip}
-        >
-          <span className="calendar-day-number">{day}</span>
-          {hasLeave && <span className="calendar-day-indicator"></span>}
-        </div>
+    setModalState((prev) => ({ ...prev, submitting: true }));
+    try {
+      const url = modalState.type === 'approve' ? LEAVE_API.APPROVE_LEAVE : LEAVE_API.REJECT_LEAVE;
+      const res = await axios.post(
+        url,
+        {
+          leaveId: modalState.leave.leaveId,
+          remarks: modalState.remarks.trim(),
+        },
+        { headers: getLeaveAuthHeaders() }
       );
+      const msg = res.data?.message || unwrapApiData(res.data) || 'Decision recorded';
+      toast.success('Success', typeof msg === 'string' ? msg : 'Decision recorded');
+      setModalState({ open: false, type: null, leave: null, remarks: '', submitting: false });
+      window.dispatchEvent(new Event('hrms_leave_updated'));
+      await loadRoleDashboard(false);
+    } catch (error) {
+      toast.error('Action Failed', extractApiErrorMessage(error, 'Unable to process leave decision'));
+      setModalState((prev) => ({ ...prev, submitting: false }));
     }
-    
-    return days;
   };
 
-  const changeMonth = (increment) => {
-    setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + increment, 1));
+  const handleResetFilters = () => {
+    setFilters({
+      branchId: '',
+      departmentId: '',
+      employeeId: '',
+      leaveTypeId: '',
+      status: '',
+      startDate: '',
+      endDate: '',
+      search: '',
+      page: 1,
+      size: 5,
+    });
   };
 
-  const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  const weekDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  if (loading && !dashboard.stats && overview.items.length === 0) {
+    return <LoadingSpinner message="Loading leave dashboard..." />;
+  }
 
-  const renderLeaveTable = (leaves) => {
-    if (leaves.length === 0) {
-      return (
-        <div className="attendance-empty" style={{ padding: '40px' }}>
-          <div className="empty-icon">
-            <FaCalendarAlt />
-          </div>
-          <p>No leave records found</p>
-          <small>No data available for the selected filters</small>
-        </div>
-      );
-    }
+  const summaryStats = role === 'HR' || role === 'ADMIN' ? overview.summary || dashboard.stats : dashboard.stats;
+  const missingCount = dashboard.missingApproverLeaves?.length || overview.missingApproverCount || 0;
 
-    return (
-      <div style={{ overflowX: 'auto' }}>
-        <table className="attendance-table">
-          <thead>
-            <tr>
-              <th>Employee</th>
-              <th>Leave Type</th>
-              <th>Duration</th>
-              <th>Days</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {leaves.map((leave, idx) => {
-              const start = new Date(leave.startDate);
-              const end = new Date(leave.endDate);
-              const days = Math.ceil((end - start) / (1000 * 60 * 60 * 24)) + 1;
-              
-              return (
-                <tr key={leave.leaveId || idx}>
-                  <td className="date-cell">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <div style={{
-                        width: '32px',
-                        height: '32px',
-                        borderRadius: '8px',
-                        background: 'var(--accent-indigo-pale)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center'
-                      }}>
-                        <FaUserCircle size={16} color="var(--accent-indigo)" />
-                      </div>
-                      <div>
-                        <div style={{ fontWeight: '600', fontSize: '14px' }}>{leave.employeeName}</div>
-                       
-                      </div>
-                    </div>
-                  </td>
-                  <td className="day-cell">{leave.leaveType}</td>
-                  <td className="time-cell">{formatDate(leave.startDate)} - {formatDate(leave.endDate)}</td>
-                  <td className="hours-cell">{days}</td>
-                  <td>
-                    <span style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '4px 12px',
-                      borderRadius: '20px',
-                      fontSize: '12px',
-                      fontWeight: '600',
-                      background: getStatusBgColor(leave.status),
-                      color: getStatusColor(leave.status)
-                    }}>
-                      {getStatusIcon(leave.status)}
-                      <span>{leave.status?.replace('_L2', '') || 'UNKNOWN'}</span>
-                    </span>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    );
-  };
-
-  const tabs = [
-    { id: 'myLeaves', label: 'My Leaves', icon: <FaUserCheck size={14} />, count: dashboardData.myLeaves?.length || 0 },
-    ...(userRole === 'MANAGER' ? [
-      { id: 'teamLeaves', label: 'Team Leaves', icon: <FaUsers size={14} />, count: dashboardData.teamLeaves?.length || 0 },
-      { id: 'pendingApprovals', label: 'Pending Approvals', icon: <FaClock size={14} />, count: dashboardData.pendingApprovals?.length || 0 }
-    ] : []),
-    ...(userRole === 'HR' ? [
-      { id: 'allLeaves', label: 'All Leaves', icon: <FaUsers size={14} />, count: dashboardData.allLeaves?.length || 0 },
-      { id: 'pendingApprovals', label: 'Pending L2', icon: <FaClock size={14} />, count: dashboardData.pendingApprovals?.length || 0 }
-    ] : [])
-  ];
-
-  const statusOptions = [
-    { value: 'all', label: 'All Status' },
-    { value: 'approved', label: 'Approved' },
-    { value: 'pending', label: 'Pending' },
-    { value: 'pending_l2', label: 'Pending L2' },
-    { value: 'rejected', label: 'Rejected' }
-  ];
-
-  const filteredLeaves = getFilteredLeaves();
+  const tabs =
+    role === 'MANAGER'
+      ? [
+          { id: 'pending', label: 'Approvals', icon: <FaClock size={13} />, count: dashboard.pendingApprovals.length },
+          { id: 'team', label: 'Leave Overview', icon: <FaUsers size={13} />, count: dashboard.teamLeaves.length },
+          { id: 'calendar', label: 'Leave Calendar', icon: <FaCalendarAlt size={13} />, count: dashboard.taskOverlaps.length },
+          { id: 'balances', label: 'Leave Balance', icon: <FaWallet size={13} />, count: 0 },
+        ]
+      : role === 'HR'
+      ? [
+          { id: 'pending', label: 'Approvals', icon: <FaClock size={13} />, count: dashboard.pendingApprovals.length },
+          { id: 'overview', label: 'Leave Overview', icon: <FaUsers size={13} />, count: overview.totalElements },
+          { id: 'calendar', label: 'Leave Calendar', icon: <FaCalendarAlt size={13} />, count: filteredCalendarLeaves.length },
+          { id: 'balances', label: 'Leave Balance', icon: <FaWallet size={13} />, count: 0 },
+          { id: 'policies', label: 'Leave Policies', icon: <FaCog size={13} />, count: 0 },
+        ]
+      : [
+          { id: 'overview', label: 'Leave Overview', icon: <FaShieldAlt size={13} />, count: overview.totalElements },
+          { id: 'calendar', label: 'Leave Calendar', icon: <FaCalendarAlt size={13} />, count: filteredCalendarLeaves.length },
+        ];
 
   return (
     <>
       <ToastContainer />
-      <div className="attendance-root">
-        {refreshing && (
-          <div className="emp-modal-overlay">
-            <LoadingSpinner message="Refreshing dashboard..." />
+      <div className="emp-root">
+        {/* Compact Header */}
+        <div className="emp-header" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '14px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <h1 className="emp-title" style={{ margin: 0 }}>Leave Management</h1>
+            <span
+              style={{
+                fontSize: '11px',
+                fontWeight: 700,
+                padding: '3px 10px',
+                borderRadius: '999px',
+                background: '#fdf2f8',
+                color: '#9d174d',
+                border: '1px solid #fbcfe8',
+              }}
+            >
+              {role === 'ADMIN' ? 'Admin · Read-Only' : role === 'HR' ? 'HR Scope' : 'Manager Team'}
+            </span>
           </div>
-        )}
-
-        <div className="attendance-header">
-          <h1>Leave Dashboard</h1>
-          <p>Manage and track leave requests</p>
+          <button
+            type="button"
+            className="refresh-btn"
+            onClick={() => loadRoleDashboard(true)}
+            disabled={refreshing}
+          >
+            <FaSync size={12} /> {refreshing ? 'Refreshing...' : 'Refresh'}
+          </button>
         </div>
 
-        {/* HR Stats Cards */}
-        {userRole === 'HR' && dashboardData.stats && (
-          <div className="summary-grid" style={{ 
-            display: 'grid', 
-            gridTemplateColumns: 'repeat(3, 1fr)', 
-            gap: '16px',
-            marginBottom: '24px'
-          }}>
-            <div className="stat-card attendance-stat" style={{ padding: '16px' }}>
-              <div className="stat-label" style={{ fontSize: '12px' }}>
-                <FaClock size={12} style={{ marginRight: '4px' }} />
-                Pending
-              </div>
-              <div className="stat-value" style={{ fontSize: '32px', color: '#f59e0b' }}>{dashboardData.stats.pending || 0}</div>
-              <div className="stat-trend" style={{ fontSize: '11px' }}>Awaiting approval</div>
+        {/* Compact Filter Bar */}
+        <div
+          className="emp-table-card"
+          style={{ padding: '12px 14px', marginBottom: '16px' }}
+        >
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+              gap: '8px',
+              alignItems: 'center',
+            }}
+          >
+            {(role === 'ADMIN' || role === 'HR') && (
+              <select
+                className="filter-select"
+                aria-label="Filter by branch"
+                value={filters.branchId}
+                onChange={(e) =>
+                  setFilters((f) => ({ ...f, branchId: e.target.value, departmentId: '', employeeId: '', page: 1 }))
+                }
+              >
+                <option value="">All Branches</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {(role === 'ADMIN' || role === 'HR') && (
+              <select
+                className="filter-select"
+                aria-label="Filter by department"
+                value={filters.departmentId}
+                onChange={(e) =>
+                  setFilters((f) => ({ ...f, departmentId: e.target.value, employeeId: '', page: 1 }))
+                }
+              >
+                <option value="">All Departments</option>
+                {visibleDepartments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              className="filter-select"
+              aria-label="Filter by employee"
+              value={filters.employeeId}
+              onChange={(e) => setFilters((f) => ({ ...f, employeeId: e.target.value, page: 1 }))}
+            >
+              <option value="">All Employees</option>
+              {scopedEmployeesForFilter.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.name}
+                </option>
+              ))}
+            </select>
+            <select
+              className="filter-select"
+              aria-label="Filter by status"
+              value={filters.status}
+              onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value, page: 1 }))}
+            >
+              <option value="">All Statuses</option>
+              <option value="PENDING">Pending Manager</option>
+              <option value="PENDING_L2">Pending HR</option>
+              <option value="APPROVED">Approved</option>
+              <option value="REJECTED">Rejected</option>
+            </select>
+            <input
+              type="date"
+              className="filter-select"
+              title="From date"
+              aria-label="From date"
+              value={filters.startDate}
+              onChange={(e) => setFilters((f) => ({ ...f, startDate: e.target.value, page: 1 }))}
+            />
+            <input
+              type="date"
+              className="filter-select"
+              title="To date"
+              aria-label="To date"
+              value={filters.endDate}
+              onChange={(e) => setFilters((f) => ({ ...f, endDate: e.target.value, page: 1 }))}
+            />
+            <input
+              type="text"
+              className="filter-select"
+              placeholder="Search employee..."
+              value={filters.search}
+              onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value, page: 1 }))}
+            />
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="calendar-nav-btn"
+              style={{ height: '38px', justifyContent: 'center', fontWeight: 700, color: '#9d174d', gap: '6px' }}
+            >
+              <FaUndo size={11} /> Reset
+            </button>
+          </div>
+        </div>
+
+        {/* Summary Cards: 5 equal-sized cards */}
+        {summaryStats && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+              gap: '12px',
+              marginBottom: '16px',
+            }}
+          >
+            <div className="stat-card" style={{ padding: '13px', textAlign: 'center', borderTop: '3px solid #9d174d' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>TOTAL REQUESTS</div>
+              <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '4px', color: '#0f172a' }}>{summaryStats.total ?? 0}</div>
             </div>
-            
-            <div className="stat-card attendance-stat" style={{ padding: '16px' }}>
-              <div className="stat-label" style={{ fontSize: '12px' }}>
-                <FaCheckCircle size={12} style={{ marginRight: '4px' }} />
-                Approved
+            <div className="stat-card" style={{ padding: '13px', textAlign: 'center', borderTop: '3px solid #d97706' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>PENDING MANAGER</div>
+              <div style={{ fontSize: '24px', fontWeight: 800, color: '#d97706', marginTop: '4px' }}>
+                {summaryStats.pendingManager ?? 0}
               </div>
-              <div className="stat-value" style={{ fontSize: '32px', color: '#10b981' }}>{dashboardData.stats.approved || 0}</div>
-              <div className="stat-trend" style={{ fontSize: '11px' }}>Approved leaves</div>
             </div>
-            
-            <div className="stat-card attendance-stat" style={{ padding: '16px' }}>
-              <div className="stat-label" style={{ fontSize: '12px' }}>
-                <FaTimesCircle size={12} style={{ marginRight: '4px' }} />
-                Rejected
+            <div className="stat-card" style={{ padding: '13px', textAlign: 'center', borderTop: '3px solid #2563eb' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>PENDING HR</div>
+              <div style={{ fontSize: '24px', fontWeight: 800, color: '#2563eb', marginTop: '4px' }}>
+                {summaryStats.pendingHr ?? 0}
               </div>
-              <div className="stat-value" style={{ fontSize: '32px', color: '#ef4444' }}>{dashboardData.stats.rejected || 0}</div>
-              <div className="stat-trend" style={{ fontSize: '11px' }}>Rejected leaves</div>
+            </div>
+            <div className="stat-card" style={{ padding: '13px', textAlign: 'center', borderTop: '3px solid #10b981' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>APPROVED</div>
+              <div style={{ fontSize: '24px', fontWeight: 800, color: '#10b981', marginTop: '4px' }}>
+                {summaryStats.approved ?? 0}
+              </div>
+            </div>
+            <div className="stat-card" style={{ padding: '13px', textAlign: 'center', borderTop: '3px solid #ef4444' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>REJECTED</div>
+              <div style={{ fontSize: '24px', fontWeight: 800, color: '#ef4444', marginTop: '4px' }}>
+                {summaryStats.rejected ?? 0}
+              </div>
             </div>
           </div>
         )}
 
-        {/* Tabs */}
-        <div style={{
-          display: 'flex',
-          gap: '8px',
-          marginBottom: '24px',
-          borderBottom: '1px solid var(--border-light)',
-          overflowX: 'auto',
-          flexWrap: 'wrap'
-        }}>
-          {tabs.map(tab => (
+        {/* Compact Unassigned Approver Warning */}
+        {missingCount > 0 && (
+          <div
+            style={{
+              background: '#fef3c7',
+              border: '1px solid #f59e0b',
+              color: '#92400e',
+              borderRadius: '10px',
+              padding: '10px 14px',
+              marginBottom: '16px',
+              fontSize: '13px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '10px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600 }}>
+              <FaExclamationTriangle size={15} />
+              <span>{missingCount} requests have no assigned approver.</span>
+            </div>
             <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
+              type="button"
+              onClick={() => setShowMissingApproverModal(true)}
+              style={{
+                background: '#fff',
+                border: '1px solid #d97706',
+                color: '#92400e',
+                borderRadius: '8px',
+                padding: '5px 12px',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              View Details
+            </button>
+          </div>
+        )}
+
+        {/* Navigation Tabs */}
+        <div
+          style={{
+            display: 'flex',
+            gap: '6px',
+            marginBottom: '16px',
+            borderBottom: '1px solid var(--border-light)',
+            flexWrap: 'wrap',
+          }}
+        >
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '8px',
-                padding: '10px 20px',
-                background: activeTab === tab.id ? 'var(--accent-indigo)' : 'transparent',
-                color: activeTab === tab.id ? 'white' : 'var(--text-secondary)',
+                gap: '7px',
+                padding: '9px 16px',
                 border: 'none',
-                borderRadius: '12px 12px 0 0',
+                borderRadius: '10px 10px 0 0',
                 cursor: 'pointer',
-                fontSize: '14px',
-                fontWeight: '500',
-                transition: 'all 0.2s ease',
-                borderBottom: activeTab === tab.id ? 'none' : '2px solid transparent'
+                fontSize: '13px',
+                fontWeight: 600,
+                background: activeTab === t.id ? 'var(--accent-indigo, #9d174d)' : 'transparent',
+                color: activeTab === t.id ? '#fff' : 'var(--text-secondary)',
               }}
             >
-              {tab.icon}
-              <span>{tab.label}</span>
-              {tab.count > 0 && (
-                <span style={{
-                  background: activeTab === tab.id ? 'rgba(255,255,255,0.2)' : 'var(--accent-indigo-pale)',
-                  padding: '2px 6px',
-                  borderRadius: '12px',
-                  fontSize: '11px',
-                  fontWeight: '600'
-                }}>
-                  {tab.count}
+              {t.icon}
+              <span>{t.label}</span>
+              {t.count > 0 && (
+                <span
+                  style={{
+                    background: activeTab === t.id ? 'rgba(255,255,255,0.22)' : '#fdf2f8',
+                    color: activeTab === t.id ? '#fff' : '#9d174d',
+                    padding: '1px 7px',
+                    borderRadius: '12px',
+                    fontSize: '11px',
+                  }}
+                >
+                  {t.count}
                 </span>
               )}
             </button>
           ))}
         </div>
 
-        {/* Filter Bar */}
-        <div className="filter-card" style={{ marginBottom: '24px' }}>
-          <div className="filter-group">
-            <div className="filter-item">
-              <label><FaFilter size={12} /> Status Filter</label>
-              <select
-                value={selectedStatus}
-                onChange={(e) => setSelectedStatus(e.target.value)}
-                className="filter-select"
-              >
-                {statusOptions.map(option => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            
-            <div className="filter-item">
-              <label><FaEye size={12} /> View</label>
-              <select
-                value={calendarView ? 'calendar' : 'table'}
-                onChange={(e) => setCalendarView(e.target.value === 'calendar')}
-                className="filter-select"
-              >
-                <option value="calendar">📅 Calendar View</option>
-                <option value="table">📋 Table View</option>
-              </select>
-            </div>
-            
-            <div className="filter-item">
-              <button onClick={() => fetchDashboard(true)} className="refresh-btn" disabled={refreshing}>
-                <FaSync size={14} />
-                {refreshing ? 'Refreshing...' : 'Refresh'}
-              </button>
-            </div>
-          </div>
-        </div>
+        {/* APPROVALS TAB (MANAGER / HR) */}
+        {activeTab === 'pending' && (role === 'MANAGER' || role === 'HR') && (() => {
+          const pendingApprovalIds = new Set(
+            (dashboard.pendingApprovals || []).map((p) => p.leaveId || p.id)
+          );
+          const hrPoolMap = new Map();
+          [...(dashboard.allLeaves || []), ...(overview.items || [])].forEach((item) => {
+            const key = item?.leaveId || item?.id;
+            if (key != null && !hrPoolMap.has(key)) {
+              hrPoolMap.set(key, item);
+            }
+          });
+          const hrPool = Array.from(hrPoolMap.values());
 
-        {/* Calendar View */}
-        {calendarView && (
-          <div className="attendance-table-card" style={{ overflow: 'visible', marginBottom: '24px' }}>
-            <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
-              <div>
-                <h3 style={{ fontSize: '16px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                  Leave Calendar
-                  {selectedStatus !== 'all' && (
-                    <span style={{ 
-                      fontSize: '12px', 
-                      fontWeight: '500', 
-                      marginLeft: '10px',
-                      padding: '2px 8px',
-                      background: 'var(--accent-indigo-pale)',
-                      borderRadius: '20px',
-                      color: 'var(--accent-indigo)'
-                    }}>
-                      Filtered: {selectedStatus}
-                    </span>
-                  )}
-                </h3>
-                <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                  {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()} • {filteredLeaves.length} leave requests
-                </p>
-              </div>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <button onClick={() => changeMonth(-1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }}>
-                  <FaChevronLeft size={12} />
-                </button>
-                <button onClick={() => changeMonth(1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }}>
-                  <FaChevronRight size={12} />
-                </button>
-              </div>
-            </div>
-            
-            <div style={{ padding: '20px' }}>
-              {loading ? (
-                <div className="attendance-loading" style={{ padding: '40px' }}>
-                  <div className="loading-spinner"></div>
-                  <p>Loading leave data...</p>
+          const otherHrPendingLeaves =
+            role === 'HR'
+              ? filterListClient(
+                  hrPool.filter(
+                    (l) =>
+                      String(l.status || '').toUpperCase() === 'PENDING_L2' &&
+                      !pendingApprovalIds.has(l.leaveId || l.id)
+                  )
+                )
+              : [];
+          const awaitingManagerLeaves =
+            role === 'HR'
+              ? filterListClient(
+                  hrPool.filter(
+                    (l) =>
+                      String(l.status || '').toUpperCase() === 'PENDING' &&
+                      !pendingApprovalIds.has(l.leaveId || l.id)
+                  )
+                )
+              : [];
+          const filteredPending = filterListClient(dashboard.pendingApprovals);
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div className="emp-table-card">
+                <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)' }}>
+                  <h2 style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>
+                    {role === 'MANAGER' ? 'Pending Manager Approvals' : 'Pending HR Approvals'}
+                  </h2>
                 </div>
-              ) : (
-                <>
-                  <div className="calendar-grid">
-                    {weekDays.map(day => (
-                      <div key={day} className="calendar-weekday" style={{ fontSize: '13px', padding: '8px' }}>{day}</div>
-                    ))}
-                    {renderCalendar()}
-                  </div>
-                  
-                  {/* Legend */}
-                  <div className="calendar-legend" style={{ gap: '12px', paddingTop: '16px' }}>
-                    <div className="legend-item" style={{ fontSize: '12px' }}>
-                      <span className="legend-color present-color"></span>
-                      <span>Approved Leave</span>
-                    </div>
-                    <div className="legend-item" style={{ fontSize: '12px' }}>
-                      <span className="legend-color halfday-color"></span>
-                      <span>Pending Leave</span>
-                    </div>
-                    <div className="legend-item" style={{ fontSize: '12px' }}>
-                      <span className="legend-color absent-color"></span>
-                      <span>Rejected Leave</span>
-                    </div>
-                    <div className="legend-item" style={{ fontSize: '12px' }}>
-                      <span className="legend-color today-color"></span>
-                      <span>Today</span>
-                    </div>
-                  </div>
+                <ScopedLeaveTable
+                  leaves={filteredPending}
+                  showOrgCols={role === 'HR'}
+                  allowActions
+                  onOpenAction={handleOpenAction}
+                  emptyTitle="No pending approvals assigned to you"
+                  emptySubtitle="Requests awaiting your decision appear here"
+                />
+              </div>
 
-                  {/* Filter info message */}
-                  {selectedStatus !== 'all' && (
-                    <div style={{
-                      marginTop: '20px',
-                      padding: '10px 16px',
-                      background: 'var(--accent-indigo-pale)',
-                      borderRadius: '10px',
-                      textAlign: 'center'
-                    }}>
-                      <p style={{ fontSize: '12px', color: 'var(--accent-indigo)', margin: 0 }}>
-                        🔍 Showing only <strong>{selectedStatus}</strong> leave requests in the calendar
-                      </p>
-                    </div>
-                  )}
-                </>
+              {role === 'HR' && otherHrPendingLeaves.length > 0 && (
+                <div className="emp-table-card">
+                  <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)' }}>
+                    <h2 style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>
+                      Pending HR — Assigned to Another HR Reviewer
+                    </h2>
+                  </div>
+                  <ScopedLeaveTable
+                    leaves={otherHrPendingLeaves}
+                    showOrgCols
+                    allowActions={false}
+                    emptyTitle="No requests assigned to other HR reviewers"
+                  />
+                </div>
+              )}
+
+              {role === 'HR' && awaitingManagerLeaves.length > 0 && (
+                <div className="emp-table-card">
+                  <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)' }}>
+                    <h2 style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>
+                      Awaiting Manager Approval (Step 1)
+                    </h2>
+                  </div>
+                  <ScopedLeaveTable
+                    leaves={awaitingManagerLeaves}
+                    showOrgCols
+                    allowActions={false}
+                    emptyTitle="No requests awaiting manager approval"
+                  />
+                </div>
+              )}
+
+              {role === 'MANAGER' && (
+                <TeamCalendarAndOverlaps
+                  leaves={filteredCalendarLeaves}
+                  holidays={holidays}
+                  taskOverlaps={dashboard.taskOverlaps}
+                  employees={scopedEmployeesForFilter}
+                  attendanceRecords={attendanceRecords}
+                  activePolicy={activePolicy}
+                  title="Team Leave Calendar & Availability"
+                />
               )}
             </div>
+          );
+        })()}
+
+        {/* TEAM OVERVIEW (MANAGER) */}
+        {activeTab === 'team' && role === 'MANAGER' && (
+          <div className="emp-table-card">
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)' }}>
+              <h2 style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>Team Leave Overview</h2>
+            </div>
+            <ScopedLeaveTable
+              leaves={filterListClient(dashboard.teamLeaves)}
+              showOrgCols
+              allowActions
+              onOpenAction={handleOpenAction}
+              emptyTitle="No team leave requests found"
+              emptySubtitle="Requests submitted by your direct reports appear here"
+            />
           </div>
         )}
 
-        {/* Table View */}
-        {!calendarView && (
-          <div className="attendance-table-card">
-            <div style={{ 
-              padding: '16px 20px', 
-              borderBottom: '1px solid var(--border-light)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '12px'
-            }}>
-              <div>
-                <h3 style={{ fontSize: '16px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                  {tabs.find(t => t.id === activeTab)?.label || 'Leaves'}
-                </h3>
-                <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                  Showing {filteredLeaves.length} records
-                  {selectedStatus !== 'all' && ` filtered by ${selectedStatus}`}
-                </p>
-              </div>
+        {/* LEAVE CALENDAR TAB */}
+        {activeTab === 'calendar' && (
+          <TeamCalendarAndOverlaps
+            leaves={filteredCalendarLeaves}
+            holidays={holidays}
+            taskOverlaps={dashboard.taskOverlaps}
+            employees={scopedEmployeesForFilter}
+            attendanceRecords={attendanceRecords}
+            activePolicy={activePolicy}
+            title={
+              role === 'MANAGER'
+                ? 'Team Leave Calendar'
+                : role === 'HR'
+                ? 'Scoped Leave Calendar'
+                : 'Company Leave Calendar'
+            }
+          />
+        )}
+
+        {/* HR / ADMIN LEAVE OVERVIEW TAB WITH 5-ROW PAGINATION */}
+        {activeTab === 'overview' && (role === 'HR' || role === 'ADMIN') && (
+          <div className="emp-table-card">
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <h2 style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>
+                {role === 'ADMIN' ? 'Company Leave Overview (Read-Only)' : 'Scoped Employee Leaves'}
+              </h2>
+              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                Showing {filteredOverviewItems.length} of {overview.totalElements} records
+              </span>
             </div>
-            
-            {loading ? (
-              <div className="attendance-loading" style={{ padding: '60px' }}>
-                <div className="loading-spinner"></div>
-                <p>Loading leave data...</p>
+
+            <ScopedLeaveTable
+              leaves={filteredOverviewItems}
+              showOrgCols
+              allowActions={role === 'HR'}
+              onOpenAction={handleOpenAction}
+              disablePagination
+              emptyTitle="No matching employee leave records"
+              emptySubtitle="Adjust filters to view records within your authorized scope"
+            />
+
+            {overview.totalPages > 1 && (
+              <div className="emp-pagination" style={{ padding: '10px 16px' }}>
+                <span className="emp-page-info">
+                  Page {overview.page + 1} of {overview.totalPages} ({overview.totalElements} total · 5/page)
+                </span>
+                <div className="emp-page-controls">
+                  <button
+                    type="button"
+                    className="emp-page-btn"
+                    disabled={filters.page <= 1}
+                    onClick={() => setFilters((f) => ({ ...f, page: Math.max(1, f.page - 1) }))}
+                  >
+                    ← Prev
+                  </button>
+                  <button
+                    type="button"
+                    className="emp-page-btn"
+                    disabled={filters.page >= overview.totalPages}
+                    onClick={() => setFilters((f) => ({ ...f, page: f.page + 1 }))}
+                  >
+                    Next →
+                  </button>
+                </div>
               </div>
-            ) : (
-              renderLeaveTable(filteredLeaves)
             )}
           </div>
         )}
 
-        {/* Pagination (only for table view) */}
-        {!calendarView && filteredLeaves.length > 0 && (
-          <div style={{
-            marginTop: '16px',
-            padding: '16px',
-            background: 'var(--bg-surface)',
-            borderRadius: '12px',
-            border: '1px solid var(--border-light)',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '12px'
-          }}>
-            <div>
-              <span style={{ color: 'var(--text-muted)', fontSize: '13px' }}>
-                Page {page + 1} • {filteredLeaves.length} records
-              </span>
+        {/* LEAVE BALANCE TAB */}
+        {activeTab === 'balances' && role === 'HR' && <LeaveBalanceManager user={user} embedded />}
+
+        {activeTab === 'balances' && role === 'MANAGER' && (
+          <div className="emp-table-card">
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <h2 style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>
+                My Leave Balances
+              </h2>
             </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button
-                onClick={() => setPage(Math.max(0, page - 1))}
-                disabled={page === 0}
-                className="calendar-nav-btn"
-                style={{ padding: '6px 12px' }}
-              >
-                <FaChevronLeft size={12} />
-                Previous
-              </button>
-              <button
-                onClick={() => setPage(page + 1)}
-                disabled={filteredLeaves.length < size}
-                className="calendar-nav-btn"
-                style={{ padding: '6px 12px' }}
-              >
-                Next
-                <FaChevronRight size={12} style={{ marginLeft: '6px' }} />
-              </button>
+
+            <div className="emp-table-wrap">
+              <table className="emp-table">
+                <thead>
+                  <tr>
+                    <th>Leave Type</th>
+                    <th>Entitlement</th>
+                    <th>Carried Forward</th>
+                    <th>Used</th>
+                    <th>Remaining</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(myBalanceSummary?.balances || []).length > 0 ? (
+                    myBalanceSummary.balances.map((b) => (
+                      <tr key={b.leaveTypeId} className="emp-row">
+                        <td style={{ fontWeight: 600 }}>{formatLeaveTypeLabel(b.leaveTypeName)}</td>
+                        <td>{Number(b.totalAllocated || 0).toFixed(2)}</td>
+                        <td>{Number(b.carriedForward || 0).toFixed(2)}</td>
+                        <td>{Number(b.used || 0).toFixed(2)}</td>
+                        <td style={{ fontWeight: 700, color: '#9d174d' }}>{Number(b.remaining || 0).toFixed(2)}</td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan="5" className="emp-empty">No balance entries available.</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         )}
 
-        {/* Info Card */}
-        <div style={{
-          background: '#f0fdf4',
-          borderRadius: '12px',
-          padding: '14px 20px',
-          marginTop: '20px',
-          border: '1px solid #bbf7d0'
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-            <FaUmbrellaBeach color="var(--accent-teal)" size={16} />
-            <div>
-              <p style={{ fontWeight: '600', color: '#166534', marginBottom: '2px', fontSize: '13px' }}>Leave Policy</p>
-              <p style={{ fontSize: '12px', color: '#15803d' }}>
-                • Pending leaves require manager approval • L2 approval needed for HR • Leave requests should be submitted at least 3 days in advance
-              </p>
+        {/* HR LEAVE POLICIES TAB */}
+        {activeTab === 'policies' && role === 'HR' && <LeavePolicy user={user} embedded />}
+
+        {/* Missing Approver Details Modal */}
+        {showMissingApproverModal && (
+          <div
+            className="emp-modal-overlay"
+            onClick={() => setShowMissingApproverModal(false)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(15,23,42,0.55)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 1060,
+            }}
+          >
+            <div
+              className="emp-modal"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                background: '#fff',
+                borderRadius: '16px',
+                padding: '22px',
+                width: '92%',
+                maxWidth: '720px',
+                maxHeight: '80vh',
+                overflowY: 'auto',
+                textAlign: 'left',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#92400e' }}>
+                    Unassigned Approver Requests ({missingCount})
+                  </h3>
+                  <span style={{ fontSize: '12px', color: '#64748b' }}>
+                    Reported explicitly for transparency — not automatically reassigned.
+                  </span>
+                </div>
+                <button type="button" className="emp-modal-cancel" onClick={() => setShowMissingApproverModal(false)}>Close</button>
+              </div>
+              <div className="emp-table-wrap">
+                <table className="emp-table">
+                  <thead>
+                    <tr>
+                      <th>Request ID</th>
+                      <th>Employee</th>
+                      <th>Leave Type</th>
+                      <th>Dates</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(dashboard.missingApproverLeaves || []).length > 0 ? (
+                      dashboard.missingApproverLeaves.map((req, idx) => (
+                        <tr key={req.leaveId || idx} className="emp-row">
+                          <td style={{ fontWeight: 700 }}>#{req.leaveId || req.id || '-'}</td>
+                          <td>
+                            <div style={{ fontWeight: 600 }}>{req.employeeName || '-'}</div>
+                            {req.departmentName && <div style={{ fontSize: '11px', color: '#64748b' }}>{req.departmentName}</div>}
+                          </td>
+                          <td>{formatLeaveTypeLabel(req.leaveType)}</td>
+                          <td className="emp-date">{formatDisplayDate(req.startDate)} → {formatDisplayDate(req.endDate || req.startDate)}</td>
+                          <td><StatusBadge status={req.status} /></td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan="5" className="emp-empty">
+                          Filter Leave Overview to inspect unassigned requests ({missingCount} reported in company summary).
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
-        </div>
+        )}
+
+        <LeaveApprovalModal
+          open={modalState.open}
+          type={modalState.type}
+          leave={modalState.leave}
+          remarks={modalState.remarks}
+          onRemarksChange={(remarks) => setModalState((prev) => ({ ...prev, remarks }))}
+          submitting={modalState.submitting}
+          onClose={() => setModalState({ open: false, type: null, leave: null, remarks: '', submitting: false })}
+          onConfirm={handleConfirmAction}
+        />
       </div>
     </>
   );

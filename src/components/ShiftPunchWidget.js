@@ -355,6 +355,9 @@ const ShiftPunchWidget = ({ user, onAttendanceChange }) => {
             <span>
               Check Out: <strong style={{ color: todayRecord.checkOut ? '#dc2626' : '#94a3b8' }}>{todayRecord.checkOut ? format12Hour(todayRecord.checkOut) : '--:--'}</strong>
             </span>
+            <span>
+              Working Hours: <strong style={{ color: '#0f172a' }}>{Number(todayRecord.workingHours || 0).toFixed(2)} hrs</strong>
+            </span>
             {backendShift ? (
               <span style={{ color: '#64748b' }}>
                 Shift: <strong>{backendShift.name}</strong> ({format12Hour(backendShift.startTime)} – {format12Hour(backendShift.endTime)})

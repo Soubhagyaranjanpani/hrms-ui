@@ -16,6 +16,7 @@ import {
   getAuthHeaders,
   extractArray
 } from '../config/api.config';
+import { LEAVE_API } from '../Leave/leaveApi';
 import {
   getNormalizedRole,
   cleanPersonName,
@@ -38,6 +39,12 @@ import {
   canUserEditTask
 } from './taskScope';
 import { parseReview } from './taskRating';
+import { getRosterAssignments, getShiftSystemSettings } from '../utils/rosterUtils';
+import {
+  inspectEmployeeScheduleOverlaps,
+  isDateWeeklyOffForEmployee,
+  findMatchingHolidayForEmployee
+} from '../utils/calendarPolicyUtils';
 import { toast } from '../components/Toast';
 import LoadingSpinner from '../components/LoadingSpinner';
 import './TaskModule.css';
@@ -197,10 +204,16 @@ export default function TaskDetail({ user }) {
   const [subEffortEdited, setSubEffortEdited] = useState(false);
   const [subtaskForm,     setSubtaskForm]     = useState({
     title: '', description: '', assignee: '', branch: '', dept: '',
-    priority: 'Medium', deadline: '', effort: '', tags: '',
+    priority: 'Medium', startDate: '', deadline: '', effort: '', tags: '',
   });
   const [subtaskErrors,  setSubtaskErrors]  = useState({});
   const [subtaskTouched, setSubtaskTouched] = useState({});
+  const [subOnLeaveTodayIds, setSubOnLeaveTodayIds] = useState(() => new Set());
+  const [subAvailabilityError, setSubAvailabilityError] = useState('');
+  const [subCheckingAvailability, setSubCheckingAvailability] = useState(false);
+  const [subConfirmedOverlaps, setSubConfirmedOverlaps] = useState([]);
+  const [activePolicy, setActivePolicy] = useState(null);
+  const [holidays, setHolidays] = useState([]);
 
   // Portal Status Dropdown State
   const [dropdownState, setDropdownState] = useState({
@@ -549,18 +562,110 @@ export default function TaskDetail({ user }) {
     }
   };
 
-  const validateSubtaskField = (field, value) => {
+  const validateSubtaskField = (field, value, currentForm = subtaskForm) => {
     if (!value && ['title', 'assignee', 'branch', 'dept', 'deadline'].includes(field))
       return 'This field is required';
     if (field === 'title' && value && value.trim().length < 3)
       return 'Minimum 3 characters required';
+    if (field === 'startDate' && value && currentForm.deadline && value > currentForm.deadline)
+      return 'Start date cannot be after deadline';
+    if (field === 'deadline' && value && currentForm.startDate && value < currentForm.startDate)
+      return 'Deadline cannot be before start date';
     return '';
   };
+
+  useEffect(() => {
+    if (!showSubtaskForm) return undefined;
+    let active = true;
+    const todayStr = toLocalDateStr(new Date());
+    const loadToday = async () => {
+      try {
+        const [availResult, polResult, holResult] = await Promise.allSettled([
+          fetch(
+            `${LEAVE_API.LEAVE_AVAILABILITY}?startDate=${encodeURIComponent(todayStr)}&endDate=${encodeURIComponent(todayStr)}`,
+            { headers: getAuthHeaders() }
+          ),
+          fetch(API_ENDPOINTS.GET_ACTIVE_POLICY, { headers: getAuthHeaders() }),
+          fetch(API_ENDPOINTS.GET_ALL_HOLIDAYS, { headers: getAuthHeaders() })
+        ]);
+        if (!active) return;
+
+        if (polResult.status === 'fulfilled' && polResult.value?.ok) {
+          const pJson = await safeReadJson(polResult.value);
+          const pData = unwrapResponse(pJson) || pJson;
+          if (pData && typeof pData === 'object') setActivePolicy(pData);
+        }
+        if (holResult.status === 'fulfilled' && holResult.value?.ok) {
+          const hJson = await safeReadJson(holResult.value);
+          setHolidays(extractArray(unwrapResponse(hJson) || hJson));
+        }
+
+        if (availResult.status === 'fulfilled') {
+          const res = availResult.value;
+          const json = await safeReadJson(res);
+          if (!active) return;
+          if (!res.ok) {
+            setSubAvailabilityError(parseApiError(res, json, 'Unable to check team leave availability'));
+            return;
+          }
+          const rows = extractArray(unwrapResponse(json) || json?.response || json);
+          setSubOnLeaveTodayIds(new Set(rows.map(r => String(r.employeeId))));
+        } else {
+          setSubAvailabilityError('Unable to check team leave availability');
+        }
+      } catch (err) {
+        if (active) setSubAvailabilityError(err?.message || 'Unable to check team leave availability');
+      }
+    };
+    loadToday();
+    return () => { active = false; };
+  }, [showSubtaskForm]);
+
+  useEffect(() => {
+    if (!showSubtaskForm) {
+      setSubConfirmedOverlaps([]);
+      return undefined;
+    }
+    const checkStart = subtaskForm.startDate || subtaskForm.deadline;
+    const checkEnd = subtaskForm.deadline || subtaskForm.startDate;
+    if (!subtaskForm.assignee || !checkStart || !checkEnd || checkEnd < checkStart) {
+      setSubConfirmedOverlaps([]);
+      return undefined;
+    }
+    let active = true;
+    const checkSubAvailability = async () => {
+      setSubCheckingAvailability(true);
+      setSubAvailabilityError('');
+      try {
+        const url = `${LEAVE_API.LEAVE_AVAILABILITY}?employeeId=${encodeURIComponent(subtaskForm.assignee)}&startDate=${encodeURIComponent(checkStart)}&endDate=${encodeURIComponent(checkEnd)}`;
+        const res = await fetch(url, { headers: getAuthHeaders() });
+        const json = await safeReadJson(res);
+        if (!active) return;
+        if (!res.ok) {
+          setSubConfirmedOverlaps([]);
+          setSubAvailabilityError(parseApiError(res, json, 'Unable to verify leave availability'));
+          return;
+        }
+        const rows = extractArray(unwrapResponse(json) || json?.response || json);
+        setSubConfirmedOverlaps(rows);
+      } catch (err) {
+        if (active) {
+          setSubConfirmedOverlaps([]);
+          setSubAvailabilityError(err?.message || 'Unable to verify leave availability');
+        }
+      } finally {
+        if (active) setSubCheckingAvailability(false);
+      }
+    };
+    checkSubAvailability();
+    return () => { active = false; };
+  }, [showSubtaskForm, subtaskForm.assignee, subtaskForm.startDate, subtaskForm.deadline]);
 
   const handleSubtaskChange = (field, value) => {
     if (field === 'effort') {
       setSubEffortEdited(value.trim() !== '');
     }
+    let updatedForm = subtaskForm;
     setSubtaskForm(prev => {
       const nf = { ...prev, [field]: value };
       if (field === 'branch') { nf.dept = ''; nf.assignee = ''; }
@@ -568,10 +673,14 @@ export default function TaskDetail({ user }) {
       if (field === 'deadline' && !subEffortEdited) {
         nf.effort = calculateEffortFromDates(value) || '';
       }
+      updatedForm = nf;
       return nf;
     });
     if (subtaskTouched[field])
-      setSubtaskErrors(prev => ({ ...prev, [field]: validateSubtaskField(field, value) }));
+      setSubtaskErrors(prev => ({
+        ...prev,
+        [field]: validateSubtaskField(field, value, { ...updatedForm, [field]: value }),
+      }));
   };
 
   const handleSubtaskBlur = (field) => {
@@ -607,8 +716,10 @@ export default function TaskDetail({ user }) {
     setSubtaskForm({
       title: '', description: '', assignee: '',
       branch: defaultBranch, dept: defaultDept,
-      priority: 'Medium', deadline: '', effort: '', tags: '',
+      priority: 'Medium', startDate: '', deadline: '', effort: '', tags: '',
     });
+    setSubAvailabilityError('');
+    setSubConfirmedOverlaps([]);
     setSubtaskErrors({});
     setSubtaskTouched({});
     setShowSubtaskForm(true);
@@ -648,10 +759,13 @@ export default function TaskDetail({ user }) {
       branch: branchId,
       dept: deptId,
       priority: priKey(subtask.priority),
+      startDate: toLocalDateStr(subtask.startDate) || '',
       deadline: formattedDeadline,
       effort: existingEffort,
       tags: subtask.tags || '',
     });
+    setSubAvailabilityError('');
+    setSubConfirmedOverlaps([]);
     setShowSubtaskForm(true);
     setSubtaskErrors({});
     setSubtaskTouched({});
@@ -667,6 +781,12 @@ export default function TaskDetail({ user }) {
     setSubtaskErrors(errs);
     if (Object.keys(errs).length > 0) { toast.warning('Validation', 'Fix highlighted fields'); return; }
 
+    if (subConfirmedOverlaps.length > 0) {
+      const msg = subConfirmedOverlaps.map(o => o.summaryLabel).filter(Boolean).join(' ');
+      toast.error('Approved Leave Overlap', msg || 'Selected employee is on approved leave during these dates');
+      return;
+    }
+
     const payload = {
       title:        subtaskForm.title.trim(),
       description:  subtaskForm.description.trim() || null,
@@ -674,6 +794,7 @@ export default function TaskDetail({ user }) {
       assignedToId: Number(subtaskForm.assignee),
       departmentId: Number(subtaskForm.dept),
       branchId:     Number(subtaskForm.branch),
+      startDate:    subtaskForm.startDate ? `${subtaskForm.startDate}T00:00:00` : null,
       dueDate:      subtaskForm.deadline ? `${subtaskForm.deadline}T00:00:00` : null,
       effort:       subtaskForm.effort.trim() || null,
       tags:         subtaskForm.tags.trim() || null,
@@ -966,6 +1087,15 @@ export default function TaskDetail({ user }) {
             {taskOverdue && (
               <span className="tm-status-badge" style={{ background: '#fee2e2', color: '#991b1b' }}>
                 Overdue
+              </span>
+            )}
+            {task.hasApprovedLeaveOverlap && (
+              <span
+                className="tm-status-badge"
+                title={task.approvedLeaveOverlapSummary || 'Assignee has approved leave overlapping this task'}
+                style={{ background: '#fef3c7', color: '#92400e' }}
+              >
+                {task.approvedLeaveOverlapSummary || 'Leave Overlap'}
               </span>
             )}
           </div>
@@ -1361,8 +1491,27 @@ export default function TaskDetail({ user }) {
                       <label>Assign To <span className="tm-req">*</span></label>
                       <select value={subtaskForm.assignee} onChange={e => handleSubtaskChange('assignee', e.target.value)} onBlur={() => handleSubtaskBlur('assignee')} disabled={!subtaskForm.branch || !subtaskForm.dept}>
                         <option value="">{!subtaskForm.branch || !subtaskForm.dept ? 'Select branch & dept first' : filteredEmployees.length === 0 ? 'No employees' : 'Select assignee'}</option>
-                        {filteredEmployees.map(m => <option key={m.id} value={String(m.id)}>{cleanPersonName(m.name)}{m.roleName ? ` · ${m.roleName}` : ''}</option>)}
+                        {filteredEmployees.map(m => {
+                          const todayStr = toLocalDateStr(new Date());
+                          const rosterMap = getRosterAssignments();
+                          const shiftSys = getShiftSystemSettings();
+                          const isOffToday = isDateWeeklyOffForEmployee({ dateStr: todayStr, employeeId: m.id, rosterMap, activePolicy, shiftSystemSettings: shiftSys });
+                          const holToday = findMatchingHolidayForEmployee({ dateStr: todayStr, holidays, employee: m });
+                          return (
+                            <option key={m.id} value={String(m.id)}>
+                              {cleanPersonName(m.name)}
+                              {m.roleName ? ` · ${m.roleName}` : ''}
+                              {subOnLeaveTodayIds.has(String(m.id)) ? ' — On leave today' : ''}
+                              {holToday ? ` — Holiday (${holToday.name})` : isOffToday ? ' — Weekly Off today' : ''}
+                            </option>
+                          );
+                        })}
                       </select>
+                      {subtaskForm.assignee && subOnLeaveTodayIds.has(String(subtaskForm.assignee)) && (
+                        <div style={{ marginTop: 4, fontSize: 11.5, fontWeight: 600, color: '#92400e' }}>
+                          On leave today
+                        </div>
+                      )}
                       <FieldError msg={subtaskErrors.assignee} />
                     </div>
 
@@ -1373,6 +1522,18 @@ export default function TaskDetail({ user }) {
                       </select>
                     </div>
 
+                    <div className={`tm-field ${isSubtaskFieldErr('startDate') ? 'has-error' : ''}`}>
+                      <label>Start Date</label>
+                      <input
+                        type="date"
+                        value={subtaskForm.startDate}
+                        onChange={e => handleSubtaskChange('startDate', e.target.value)}
+                        onBlur={() => handleSubtaskBlur('startDate')}
+                        max={subtaskForm.deadline || undefined}
+                      />
+                      <FieldError msg={subtaskErrors.startDate} />
+                    </div>
+
                     <div className={`tm-field ${isSubtaskFieldErr('deadline') ? 'has-error' : ''}`}>
                       <label>Deadline <span className="tm-req">*</span></label>
                       <input
@@ -1380,10 +1541,79 @@ export default function TaskDetail({ user }) {
                         value={subtaskForm.deadline}
                         onChange={e => handleSubtaskChange('deadline', e.target.value)}
                         onBlur={() => handleSubtaskBlur('deadline')}
-                        min={!editingSubtask ? toLocalDateStr(new Date()) : undefined}
+                        min={subtaskForm.startDate || (!editingSubtask ? toLocalDateStr(new Date()) : undefined)}
                       />
                       <FieldError msg={subtaskErrors.deadline} />
                     </div>
+
+                    {subAvailabilityError && (
+                      <div className="tm-col-span-full" role="alert" style={{ color: '#b91c1c', fontSize: 12.5, fontWeight: 600 }}>
+                        {subAvailabilityError}
+                      </div>
+                    )}
+
+                    {subConfirmedOverlaps.length > 0 && (
+                      <div
+                        className="tm-col-span-full"
+                        role="alert"
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          background: '#fffbeb',
+                          border: '1px solid #f59e0b',
+                          color: '#92400e',
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                        }}
+                      >
+                        {subConfirmedOverlaps.map((ov, i) => (
+                          <div key={ov.leaveId || i}>{ov.summaryLabel}</div>
+                        ))}
+                      </div>
+                    )}
+
+                    {(() => {
+                      const checkStart = subtaskForm.startDate || subtaskForm.deadline;
+                      const checkEnd = subtaskForm.deadline || subtaskForm.startDate;
+                      if (!subtaskForm.assignee || !checkStart || !checkEnd || checkEnd < checkStart) return null;
+                      const selectedEmpObj = filteredEmployees.find(e => String(e.id) === String(subtaskForm.assignee)) || null;
+                      const schedInfo = inspectEmployeeScheduleOverlaps({
+                        employeeId: subtaskForm.assignee,
+                        employee: selectedEmpObj,
+                        startDate: checkStart,
+                        endDate: checkEnd,
+                        rosterMap: getRosterAssignments(),
+                        activePolicy,
+                        holidays,
+                        shiftSystemSettings: getShiftSystemSettings(),
+                      });
+                      if (!schedInfo.hasNonWorkingOverlap) return null;
+                      return (
+                        <div
+                          className="tm-col-span-full"
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            background: '#fdf2f8',
+                            border: '1px solid #f9a8d4',
+                            color: '#9d174d',
+                            fontSize: 12,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {schedInfo.holidayDates.length > 0 && (
+                            <div>
+                              Holiday overlap ({schedInfo.holidayDates.length}): {schedInfo.holidayDates.map(h => `${h.date} (${h.name || h.holiday?.name || 'Holiday'})`).join(', ')}
+                            </div>
+                          )}
+                          {schedInfo.weeklyOffDates.length > 0 && (
+                            <div>
+                              Weekly Off dates in range ({schedInfo.weeklyOffDates.length}): {schedInfo.weeklyOffDates.slice(0, 4).join(', ')}{schedInfo.weeklyOffDates.length > 4 ? ` +${schedInfo.weeklyOffDates.length - 4} more` : ''}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <div className="tm-field">
                       <label>Estimated Effort</label>
@@ -1403,7 +1633,7 @@ export default function TaskDetail({ user }) {
 
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 16 }}>
                     <button type="button" className="tm-btn tm-btn-secondary" onClick={handleCancelSubtaskForm}>Cancel</button>
-                    <button type="submit" className="tm-btn tm-btn-primary" disabled={submitting}>
+                    <button type="submit" className="tm-btn tm-btn-primary" disabled={submitting || subCheckingAvailability || subConfirmedOverlaps.length > 0}>
                       {submitting
                         ? <><span className="tm-spinner" /> {editingSubtask ? 'Updating...' : 'Creating...'}</>
                         : <><FaSave size={11} /> {editingSubtask ? 'Update Subtask' : 'Create Subtask'}</>}
@@ -1472,6 +1702,14 @@ export default function TaskDetail({ user }) {
                               >
                                 {sub.title}
                               </div>
+                              {sub.hasApprovedLeaveOverlap && (
+                                <span
+                                  className="tm-status-badge"
+                                  style={{ background: '#fef3c7', color: '#92400e', fontSize: 11, marginTop: 4 }}
+                                >
+                                  {sub.approvedLeaveOverlapSummary || 'Leave Overlap'}
+                                </span>
+                              )}
                             </td>
                             <td>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 7, whiteSpace: 'nowrap' }}>

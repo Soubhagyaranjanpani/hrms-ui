@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import {
   FaChartPie, FaCalendarAlt, FaClock, FaCheckCircle, FaTimesCircle, FaUmbrellaBeach,
-  FaChevronLeft, FaChevronRight, FaChevronDown, FaDownload, FaSyncAlt
+  FaChevronLeft, FaChevronRight, FaChevronDown, FaDownload, FaSyncAlt, FaChartBar,
+  FaCalendarCheck, FaExclamationTriangle
 } from 'react-icons/fa';
 import {
   Chart as ChartJS,
@@ -21,8 +23,18 @@ import {
   format12Hour,
   extractBackendErrorMessage,
   computeWorkingDaysStats,
+  getRosterAssignments,
+  getShiftSystemSettings,
   ATTENDANCE_CALENDAR_SCOPED_CSS
 } from '../utils/rosterUtils';
+import {
+  resolveCalendarDayStatus,
+  findMatchingHolidayForEmployee,
+  isDateWeeklyOffForEmployee,
+  indexLeavesByDate,
+  CALENDAR_STATUS_META,
+  normalizeYMD
+} from '../utils/calendarPolicyUtils';
 
 ChartJS.register(ArcElement, CategoryScale, LinearScale, BarElement, Tooltip, Legend);
 
@@ -37,14 +49,14 @@ const LAYOUT_CSS = `
 .as-toolbar { padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .as-toolbar-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .as-select { padding: 8px 12px; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; font-size: 13px; font-weight: 600; color: #0f172a; cursor: pointer; }
-.as-select:focus-visible, .as-btn:focus-visible, .as-icon-btn:focus-visible, .as-chip:focus-visible, .as-toggle:focus-visible { outline: 2px solid #4f46e5; outline-offset: 2px; }
+.as-select:focus-visible, .as-btn:focus-visible, .as-icon-btn:focus-visible, .as-chip:focus-visible, .as-toggle:focus-visible { outline: 2px solid #9d174d; outline-offset: 2px; }
 .as-icon-btn { width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; color: #334155; cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease; }
-.as-icon-btn:hover { background: #eef2ff; border-color: #a5b4fc; }
+.as-icon-btn:hover { background: #fdf2f8; border-color: #f472b6; }
 .as-btn { display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; color: #334155; font-size: 13px; font-weight: 700; cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease; }
 .as-btn:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; }
 .as-btn:disabled { opacity: 0.6; cursor: default; }
-.as-btn-primary { background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%); border-color: transparent; color: #fff; }
-.as-btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, #5b5ee8 0%, #4338ca 100%); border-color: transparent; }
+.as-btn-primary { background: linear-gradient(135deg, #be185d 0%, #9d174d 100%); border-color: transparent; color: #fff; }
+.as-btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, #9d174d 0%, #831843 100%); border-color: transparent; }
 .as-spin { animation: asSpin 0.9s linear infinite; }
 @keyframes asSpin { to { transform: rotate(360deg); } }
 
@@ -65,7 +77,7 @@ const LAYOUT_CSS = `
 .as-meta strong { color: #0f172a; }
 .as-note { padding: 10px 12px; border-radius: 10px; font-size: 13px; margin: 0; }
 
-.as-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-content: stretch; grid-auto-rows: 1fr; }
+.as-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; align-content: stretch; grid-auto-rows: 1fr; }
 .as-kpi { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 10px 12px; border: 1px solid var(--border-light, #e2e8f0); border-top-width: 3px; border-radius: 14px; background: #fff; }
 .as-kpi-label { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: var(--text-muted, #64748b); text-transform: uppercase; }
 .as-kpi-value { font-family: 'Sora', sans-serif; font-size: 24px; font-weight: 700; margin-top: 4px; line-height: 1.15; }
@@ -74,12 +86,12 @@ const LAYOUT_CSS = `
 .as-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
 .as-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .as-toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 14px 18px; background: #fff; border: 1px solid var(--border-light, #e2e8f0); border-radius: 14px; cursor: pointer; text-align: left; font-family: inherit; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease; }
-.as-toggle:hover { border-color: #a5b4fc; }
-.as-toggle.is-open { border-color: #6366f1; background: #eef2ff; box-shadow: 0 4px 14px rgba(79, 70, 229, 0.12); }
+.as-toggle:hover { border-color: #f472b6; }
+.as-toggle.is-open { border-color: #9d174d; background: #fdf2f8; box-shadow: 0 4px 14px rgba(157, 23, 77, 0.12); }
 .as-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .as-toggle-text strong { font-family: 'Sora', sans-serif; font-size: 14px; color: #0f172a; }
 .as-toggle-text small { font-size: 12px; color: var(--text-muted, #64748b); }
-.as-chev { display: inline-flex; color: #4f46e5; transition: transform 0.3s ease; flex: none; }
+.as-chev { display: inline-flex; color: #9d174d; transition: transform 0.3s ease; flex: none; }
 .as-toggle.is-open .as-chev { transform: rotate(180deg); }
 
 .as-panel { padding: 18px 20px; display: flex; flex-direction: column; flex: 1 1 auto; animation: asPanelIn 0.4s ease both; }
@@ -93,27 +105,27 @@ const LAYOUT_CSS = `
 .as-cal-grid-anim .calendar-day:not(.empty):hover { transform: translateY(-2px) scale(1.04); transition: transform 0.18s ease; }
 @keyframes asGridIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes asDayPop { from { opacity: 0; transform: scale(0.6) translateY(6px); } to { opacity: 1; transform: scale(1) translateY(0); } }
-@keyframes asTodayPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.45); } 50% { box-shadow: 0 0 0 6px rgba(79, 70, 229, 0); } }
+@keyframes asTodayPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(157, 23, 77, 0.4); } 50% { box-shadow: 0 0 0 6px rgba(157, 23, 77, 0); } }
 
 .as-records { padding: 18px 20px; }
 .as-records-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
 .as-chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .as-chip { padding: 6px 12px; border-radius: 999px; border: 1px solid #cbd5e1; background: #fff; color: #475569; font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.15s ease; }
-.as-chip:hover { border-color: #a5b4fc; }
-.as-chip.is-active { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+.as-chip:hover { border-color: #f472b6; }
+.as-chip.is-active { background: #9d174d; border-color: #9d174d; color: #fff; }
 .as-table-wrap { overflow-x: auto; border: 1px solid var(--border-light, #e2e8f0); border-radius: 12px; max-height: 420px; overflow-y: auto; }
 .as-table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 520px; }
 .as-table th { position: sticky; top: 0; background: #f8fafc; text-align: left; padding: 10px 14px; font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; border-bottom: 1px solid #e2e8f0; }
 .as-table td { padding: 10px 14px; border-bottom: 1px solid #f1f5f9; color: #0f172a; }
 .as-table tr:last-child td { border-bottom: none; }
-.as-table tr.is-today td { background: #eef2ff; }
+.as-table tr.is-today td { background: #fdf2f8; }
 .as-status { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; }
 .as-empty-rows { padding: 28px; text-align: center; color: #94a3b8; font-size: 13px; }
 
 .as-toggles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .as-toggle { min-height: 76px; }
-.as-toggle-ico { width: 38px; height: 38px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; flex: none; background: #eef2ff; color: #4f46e5; }
-.as-toggle.is-open .as-toggle-ico { background: #4f46e5; color: #fff; }
+.as-toggle-ico { width: 38px; height: 38px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; flex: none; background: #fdf2f8; color: #9d174d; }
+.as-toggle.is-open .as-toggle-ico { background: #9d174d; color: #fff; }
 .as-toggle-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .as-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
 .as-panels > .as-span-all { grid-column: 1 / -1; }
@@ -143,13 +155,46 @@ const STATUS_STYLES = {
   PENDING: { bg: '#f1f5f9', color: '#64748b', label: 'Pending' }
 };
 
+const canOpenAttendanceReport = (user) => {
+  try {
+    const uData = JSON.parse(localStorage.getItem(STORAGE_KEYS.USER_DATA) || '{}');
+    const raw =
+      user?.roleName ||
+      user?.role?.name ||
+      user?.role ||
+      localStorage.getItem(STORAGE_KEYS.ROLE) ||
+      localStorage.getItem('roleName') ||
+      localStorage.getItem('role') ||
+      localStorage.getItem('userRole') ||
+      uData?.roleName ||
+      uData?.role?.name ||
+      uData?.role;
+    if (!raw) return false;
+    let s = typeof raw === 'object' ? (raw.name || raw.roleName || raw.authority || raw.role || '') : String(raw);
+    if (s.toUpperCase().startsWith('ROLE_')) s = s.substring(5);
+    const up = s.toUpperCase().replace(/[\s_-]+/g, '');
+    return ['ADMIN', 'ADMINISTRATOR', 'SUPERADMIN', 'HR', 'HUMANRESOURCE', 'HUMANRESOURCES', 'HROFFICER', 'HRMANAGER', 'MANAGER'].includes(up);
+  } catch {
+    return false;
+  }
+};
+
 const AttendanceSummary = ({ user }) => {
+  const navigate = useNavigate();
+  const canViewReport = useMemo(() => canOpenAttendanceReport(user), [user]);
   const [summary, setSummary] = useState(null);
   const [rawSummaryData, setRawSummaryData] = useState(null);
   const [dashRawRecords, setDashRawRecords] = useState([]);
   const [myRawRecords, setMyRawRecords] = useState([]);
   const [assignedShift, setAssignedShift] = useState(null);
   const [shiftLoaded, setShiftLoaded] = useState(false);
+  const [activePolicy, setActivePolicy] = useState(null);
+  const [holidays, setHolidays] = useState([]);
+  const [myLeaves, setMyLeaves] = useState([]);
+  const [joiningDate, setJoiningDate] = useState(() => {
+    const raw = user?.joiningDate || user?.joinDate || localStorage.getItem('employee_joining_date') || '';
+    return raw ? String(raw).split('T')[0] : null;
+  });
   const [month, setMonth] = useState(new Date().getMonth() + 1);
   const [year, setYear] = useState(new Date().getFullYear());
   const [loading, setLoading] = useState(false);
@@ -160,6 +205,7 @@ const AttendanceSummary = ({ user }) => {
   const [recordsOpen, setRecordsOpen] = useState(false);
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [recordsPage, setRecordsPage] = useState(1);
   const reqSeqRef = useRef(0);
   const breakdownPanelRef = useRef(null);
   const calendarPanelRef = useRef(null);
@@ -269,14 +315,42 @@ const AttendanceSummary = ({ user }) => {
     setApiError('');
 
     try {
-      const [sumRes, myRes, dashRes, myShiftRes] = await Promise.allSettled([
+      const [sumRes, myRes, dashRes, myShiftRes, polRes, holidayRes, leaveRes, profileRes] = await Promise.allSettled([
         axios.get(API_ENDPOINTS.GET_SUMMARY, { params: { month, year }, ...getAuthConfig() }),
         axios.get(API_ENDPOINTS.GET_MY_ATTENDANCE, getAuthConfig()),
         axios.get(API_ENDPOINTS.GET_DASHBOARD, { params: { month, year }, ...getAuthConfig() }),
-        axios.get(API_ENDPOINTS.GET_MY_SHIFT, getAuthConfig())
+        axios.get(API_ENDPOINTS.GET_MY_SHIFT, getAuthConfig()),
+        axios.get(API_ENDPOINTS.GET_ACTIVE_POLICY, getAuthConfig()),
+        axios.get(API_ENDPOINTS.GET_ALL_HOLIDAYS, getAuthConfig()),
+        axios.get(API_ENDPOINTS.GET_MY_LEAVES, getAuthConfig()),
+        axios.get(API_ENDPOINTS.GET_CURRENT, getAuthConfig())
       ]);
 
       if (seq !== reqSeqRef.current) return;
+
+      if (profileRes.status === 'fulfilled' && profileRes.value?.data) {
+        const empData = profileRes.value.data?.response || profileRes.value.data?.data || profileRes.value.data;
+        const doj = empData?.joiningDate || empData?.joinDate;
+        if (doj) {
+          const cleanDoj = normalizeDate(doj);
+          setJoiningDate(cleanDoj);
+          try { localStorage.setItem('employee_joining_date', cleanDoj); } catch {}
+        }
+      }
+
+      if (polRes.status === 'fulfilled' && polRes.value?.data) {
+        const pData = polRes.value.data?.response || polRes.value.data?.data || polRes.value.data;
+        const validPol = pData && typeof pData === 'object' && !Array.isArray(pData) && (pData.weeklyOffPolicy || pData.weeklyOffs || pData.id || pData.shiftStart);
+        setActivePolicy(validPol ? pData : null);
+      }
+      if (holidayRes.status === 'fulfilled' && holidayRes.value?.data) {
+        const hRaw = holidayRes.value.data?.response || holidayRes.value.data?.data || holidayRes.value.data;
+        setHolidays(Array.isArray(hRaw) ? hRaw : []);
+      }
+      if (leaveRes.status === 'fulfilled' && leaveRes.value?.data) {
+        const lRaw = leaveRes.value.data?.response || leaveRes.value.data?.data || leaveRes.value.data;
+        setMyLeaves(Array.isArray(lRaw) ? lRaw : []);
+      }
 
       if (myShiftRes.status === 'fulfilled') {
         const myShift = myShiftRes.value.data?.response || myShiftRes.value.data?.data || myShiftRes.value.data;
@@ -396,9 +470,13 @@ const AttendanceSummary = ({ user }) => {
     };
 
     window.addEventListener('hrms_attendance_updated', handleSync);
+    window.addEventListener('hrms_leave_updated', handleSync);
+    window.addEventListener('hrms_active_policy_updated', handleSync);
 
     return () => {
       window.removeEventListener('hrms_attendance_updated', handleSync);
+      window.removeEventListener('hrms_leave_updated', handleSync);
+      window.removeEventListener('hrms_active_policy_updated', handleSync);
     };
   }, [fetchSummaryAndCalendar]);
 
@@ -407,14 +485,32 @@ const AttendanceSummary = ({ user }) => {
     setCurrentMonth(new Date(year, month - 1, 1));
   }, [month, year]);
 
+  const rosterMap = useMemo(() => {
+    void monthlyRecords;
+    void assignedShift;
+    return getRosterAssignments();
+  }, [monthlyRecords, assignedShift]);
+  const shiftSystemSettings = useMemo(() => {
+    void monthlyRecords;
+    return getShiftSystemSettings();
+  }, [monthlyRecords]);
+  const { approvedMap: approvedLeaveMap } = useMemo(() => indexLeavesByDate(myLeaves), [myLeaves]);
+
   const workingStats = useMemo(() => computeWorkingDaysStats({
     dashboardRecords: dashRawRecords,
     myRecords: myRawRecords,
     summaryData: rawSummaryData,
     month,
     year,
-    todayYMD: getTodayStr()
-  }), [dashRawRecords, myRawRecords, rawSummaryData, month, year]);
+    todayYMD: getTodayStr(),
+    joiningDate,
+    activePolicy,
+    holidays,
+    rosterMap,
+    employee: user,
+    shiftSystemSettings,
+    activeShift: assignedShift
+  }), [dashRawRecords, myRawRecords, rawSummaryData, month, year, joiningDate, activePolicy, holidays, rosterMap, user, shiftSystemSettings, assignedShift]);
 
   const attendanceRate = workingStats.elapsedWorkingDays > 0
     ? workingStats.attendancePercentage
@@ -509,38 +605,59 @@ const AttendanceSummary = ({ user }) => {
     return normalizeDate(dateStr) > getTodayStr();
   };
 
+  const getResolvedCalendarDay = (dateStr) => {
+    const cleanDate = normalizeYMD(dateStr);
+    const record = getAttendanceForDate(cleanDate);
+    const dashRec = dashRawRecords.find(r => normalizeYMD(r.date || r.attendanceDate) === cleanDate) || null;
+    const empId = user?.employeeId || user?.id || '';
+    const isWeeklyOff = isDateWeeklyOffForEmployee({
+      dateStr: cleanDate,
+      employeeId: empId,
+      employee: user,
+      rosterMap,
+      activePolicy,
+      shiftSystemSettings,
+    });
+    const holiday = findMatchingHolidayForEmployee({
+      dateStr: cleanDate,
+      holidays,
+      employee: user,
+    });
+    const approvedLeave = approvedLeaveMap.get(cleanDate) || null;
+
+    return resolveCalendarDayStatus({
+      dateStr: cleanDate,
+      todayStr: getTodayStr(),
+      joiningDate,
+      attendanceRecord: record,
+      dashboardRecord: dashRec,
+      approvedLeave,
+      holiday,
+      isWeeklyOff,
+      mode: 'attendance',
+    });
+  };
+
   const getDateStatusClass = (dateStr) => {
-    const record = getAttendanceForDate(dateStr);
-    if (!record) return '';
-    const status = normalizeStatus(record.status, record.checkIn, record.isApproved || record.onSite);
-    const isScheduledOffOrLeave = status === 'WEEKEND' || status === 'HOLIDAY' || status === 'LEAVE';
-    if (isFutureDate(dateStr) && !isScheduledOffOrLeave) return '';
-    switch (status) {
-      case 'PRESENT': return 'calendar-day-present';
-      case 'ABSENT': return 'calendar-day-absent';
-      case 'LEAVE': return 'calendar-day-leave';
-      case 'WEEKEND': return 'calendar-day-weekend';
-      case 'HALF_DAY': return 'calendar-day-halfday';
-      case 'HOLIDAY': return 'calendar-day-holiday';
-      default: return '';
-    }
+    const resolved = getResolvedCalendarDay(dateStr);
+    if (!resolved || resolved.status === 'UPCOMING') return '';
+    return CALENDAR_STATUS_META[resolved.status]?.cssClass || '';
   };
 
   const getStatusTooltip = (dateStr) => {
+    const resolved = getResolvedCalendarDay(dateStr);
     const record = getAttendanceForDate(dateStr);
-    const status = record ? normalizeStatus(record.status, record.checkIn, record.isApproved || record.onSite) : '';
-    if (status === 'WEEKEND') return 'Weekly Off (Weekend)';
-    if (status === 'HOLIDAY') return 'Company Holiday';
-    if (status === 'LEAVE') return record.leaveType ? `LEAVE (${record.leaveType})` : 'Approved Leave';
-    if (isFutureDate(dateStr)) return 'Future date - No data yet';
-    if (!record) return 'No record';
-    if (record.onSite) {
+    if (resolved.status === 'WEEKLY_OFF') return 'Weekly Off (Configured Schedule)';
+    if (resolved.status === 'HOLIDAY') return resolved.label || 'Company Holiday';
+    if (resolved.status === 'APPROVED_LEAVE') return resolved.label || 'Approved Leave';
+    if (resolved.status === 'UPCOMING') return 'Upcoming Working Day';
+    if (record?.onSite) {
       return `PRESENT (Client Site Approved: ${record.clientName || 'On-Site'}) - ${(record.workingHours || 9).toFixed(1)} hrs`;
     }
-    if (record.workingHours) {
-      return `${record.status} - ${record.workingHours.toFixed(1)} hrs`;
+    if (resolved.workingHours > 0) {
+      return `${resolved.label} - ${Number(resolved.workingHours).toFixed(1)} hrs`;
     }
-    return record.status;
+    return resolved.label || 'No record';
   };
 
   const renderCalendar = () => {
@@ -658,40 +775,32 @@ const AttendanceSummary = ({ user }) => {
     toast.success('Exported', `${filteredRows.length} record${filteredRows.length === 1 ? '' : 's'} saved as CSV.`);
   };
 
-  const offsTotal = workingStats.holidaysCount != null
-    ? (workingStats.holidaysCount + (workingStats.weeklyOffsCount ?? 0))
-    : null;
-
   const kpis = summary ? [
     {
       icon: <FaCalendarAlt size={11} />,
       label: 'Working Days',
-      color: '#4f46e5',
+      color: '#9d174d',
       value: workingStats.scheduledWorkingDays != null ? workingStats.scheduledWorkingDays : (summary.totalWorkingDays || 0),
       note: workingStats.elapsedWorkingDays != null ? `Elapsed: ${workingStats.elapsedWorkingDays} days` : 'Summary total'
     },
     {
       icon: <FaCheckCircle size={11} />,
       label: 'Present Days',
-      color: '#10b981',
+      color: '#15803d',
       value: workingStats.presentDays,
-      note: workingStats.elapsedWorkingDays > 0 ? `${attendanceRate}% of elapsed` : 'N/A'
+      note: `${workingStats.elapsedWorkingDays > 0 ? `${attendanceRate}% elapsed` : 'N/A'} · ${formatHours(workingStats.totalWorkingHours)}h`
     },
-    { icon: <FaClock size={11} />, label: 'Half Days', color: '#f59e0b', value: workingStats.halfDays, note: 'Partial attendance' },
-    { icon: <FaTimesCircle size={11} />, label: 'Absent Days', color: '#ef4444', value: workingStats.absentDays, note: 'Elapsed unexcused' },
+    { icon: <FaTimesCircle size={11} />, label: 'Absent Days', color: '#dc2626', value: workingStats.absentDays, note: 'Excludes future & off days' },
+    { icon: <FaClock size={11} />, label: 'Half Days', color: '#d97706', value: workingStats.halfDays, note: 'Partial attendance' },
+    { icon: <FaUmbrellaBeach size={11} />, label: 'Leave Days', color: '#1d4ed8', value: workingStats.leaveDays, note: 'Approved leaves' },
+    { icon: <FaCalendarCheck size={11} />, label: 'Weekly Offs', color: '#475569', value: workingStats.weeklyOffsCount ?? 0, note: 'Policy / Roster schedule' },
+    { icon: <FaCalendarAlt size={11} />, label: 'Holidays', color: '#6d28d9', value: workingStats.holidaysCount ?? 0, note: 'Company holidays' },
     {
-      icon: <FaUmbrellaBeach size={11} />,
-      label: 'Leave Days',
-      color: '#3b82f6',
-      value: workingStats.leaveDays,
-      note: `Holidays & Offs: ${offsTotal != null ? offsTotal : 'N/A'}`
-    },
-    {
-      icon: <FaClock size={11} />,
-      label: 'Total Hours',
-      color: '#0f172a',
-      value: formatHours(workingStats.totalWorkingHours),
-      note: `Overtime: +${formatHours(workingStats.totalOvertimeHours)}h`
+      icon: <FaExclamationTriangle size={11} />,
+      label: 'Late Arrivals',
+      color: '#be123c',
+      value: workingStats.lateArrivalsCount ?? 0,
+      note: `Total ${formatHours(workingStats.totalWorkingHours)}h · OT +${formatHours(workingStats.totalOvertimeHours)}h`
     }
   ] : [];
 
@@ -769,6 +878,12 @@ const AttendanceSummary = ({ user }) => {
                   : 'Not Assigned'}
               </span>
             )}
+            {canViewReport && (
+              <button type="button" className="as-btn" onClick={() => navigate('/attendance-report')}>
+                <FaChartBar size={12} />
+                Attendance Report
+              </button>
+            )}
             <button type="button" className="as-btn" onClick={exportCsv} disabled={loading || dailyRows.length === 0}>
               <FaDownload size={12} />
               Export CSV
@@ -793,7 +908,7 @@ const AttendanceSummary = ({ user }) => {
           <div className="as-hero">
             <div className="attendance-skeleton" style={{ height: '320px' }} />
             <div className="as-kpis">
-              {[1, 2, 3, 4, 5, 6].map((idx) => (
+              {[1, 2, 3, 4, 5, 6, 7, 8].map((idx) => (
                 <div key={idx} className="attendance-skeleton" style={{ height: '104px' }} />
               ))}
             </div>
@@ -835,14 +950,20 @@ const AttendanceSummary = ({ user }) => {
                 </div>
 
                 {workingStats.presentDays > 0 && (
-                  <div className="as-meta">
-                    <span>Average hours / elapsed working day</span>
-                    <strong>
-                      {workingStats.elapsedWorkingDays > 0
-                        ? (workingStats.totalWorkingHours / workingStats.elapsedWorkingDays).toFixed(1)
-                        : '0.0'} hours
-                    </strong>
-                  </div>
+                  <>
+                    <div className="as-meta">
+                      <span>Average hours / elapsed working day</span>
+                      <strong>
+                        {workingStats.elapsedWorkingDays > 0
+                          ? (workingStats.totalWorkingHours / workingStats.elapsedWorkingDays).toFixed(1)
+                          : '0.0'} hours
+                      </strong>
+                    </div>
+                    <div className="as-meta">
+                      <span>Total working hours</span>
+                      <strong>{formatHours(workingStats.totalWorkingHours)}</strong>
+                    </div>
+                  </>
                 )}
 
                 {summary.absentDays > 0 && (
@@ -979,65 +1100,83 @@ const AttendanceSummary = ({ user }) => {
                   </div>
                 )}
 
-                {recordsOpen && (
-                  <div ref={recordsPanelRef} className="as-card as-panel as-span-all">
-                    <div className="as-records-head">
-                      <h3 className="as-h3">Daily records — {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}</h3>
-                      <div className="as-chips" role="tablist" aria-label="Filter by status">
-                        {filterChips.map((chip) => (
-                          <button
-                            key={chip.key}
-                            type="button"
-                            className={`as-chip ${statusFilter === chip.key ? 'is-active' : ''}`}
-                            onClick={() => setStatusFilter(chip.key)}
-                          >
-                            {chip.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                {recordsOpen && (() => {
+                  const REC_PAGE_SIZE = 5;
+                  const totalRecPages = Math.max(1, Math.ceil(filteredRows.length / REC_PAGE_SIZE));
+                  const safeRecPage = Math.min(recordsPage, totalRecPages);
+                  const pagedRows = filteredRows.slice((safeRecPage - 1) * REC_PAGE_SIZE, safeRecPage * REC_PAGE_SIZE);
 
-                    {filteredRows.length === 0 ? (
-                      <div className="as-empty-rows">No records match this filter for the selected month.</div>
-                    ) : (
-                      <div className="as-table-wrap">
-                        <table className="as-table">
-                          <thead>
-                            <tr>
-                              <th>Date</th>
-                              <th>Status</th>
-                              <th>Check in</th>
-                              <th>Check out</th>
-                              <th>Hours</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {filteredRows.map((r) => {
-                              const st = STATUS_STYLES[r.status] || STATUS_STYLES.PENDING;
-                              const d = new Date(`${r.date}T00:00:00`);
-                              return (
-                                <tr key={r.date} className={r.date === getTodayStr() ? 'is-today' : ''}>
-                                  <td>
-                                    <strong>{d.toLocaleDateString('en-US', { day: '2-digit', month: 'short' })}</strong>
-                                    <span style={{ color: '#94a3b8', marginLeft: '8px' }}>{d.toLocaleDateString('en-US', { weekday: 'short' })}</span>
-                                  </td>
-                                  <td>
-                                    <span className="as-status" style={{ background: st.bg, color: st.color }}>
-                                      {st.label}{r.status === 'LEAVE' && r.leaveType ? ` (${r.leaveType})` : ''}
-                                    </span>
-                                  </td>
-                                  <td>{r.checkIn ? formatClock(r.checkIn) : '--:--'}</td>
-                                  <td>{r.checkOut ? formatClock(r.checkOut) : '--:--'}</td>
-                                  <td>{r.hours > 0 ? `${r.hours.toFixed(1)}h` : '--'}</td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
+                  return (
+                    <div ref={recordsPanelRef} className="as-card as-panel as-span-all">
+                      <div className="as-records-head">
+                        <h3 className="as-h3">Daily records — {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}</h3>
+                        <div className="as-chips" role="tablist" aria-label="Filter by status">
+                          {filterChips.map((chip) => (
+                            <button
+                              key={chip.key}
+                              type="button"
+                              className={`as-chip ${statusFilter === chip.key ? 'is-active' : ''}`}
+                              onClick={() => { setStatusFilter(chip.key); setRecordsPage(1); }}
+                            >
+                              {chip.label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                    )}
-                  </div>
-                )}
+
+                      {filteredRows.length === 0 ? (
+                        <div className="as-empty-rows">No records match this filter for the selected month.</div>
+                      ) : (
+                        <>
+                          <div className="as-table-wrap">
+                            <table className="as-table">
+                              <thead>
+                                <tr>
+                                  <th>Date</th>
+                                  <th>Status</th>
+                                  <th>Check in</th>
+                                  <th>Check out</th>
+                                  <th>Hours</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {pagedRows.map((r) => {
+                                  const st = STATUS_STYLES[r.status] || STATUS_STYLES.PENDING;
+                                  const d = new Date(`${r.date}T00:00:00`);
+                                  return (
+                                    <tr key={r.date} className={r.date === getTodayStr() ? 'is-today' : ''}>
+                                      <td>
+                                        <strong>{d.toLocaleDateString('en-US', { day: '2-digit', month: 'short' })}</strong>
+                                        <span style={{ color: '#94a3b8', marginLeft: '8px' }}>{d.toLocaleDateString('en-US', { weekday: 'short' })}</span>
+                                      </td>
+                                      <td>
+                                        <span className="as-status" style={{ background: st.bg, color: st.color }}>
+                                          {st.label}{r.status === 'LEAVE' && r.leaveType ? ` (${r.leaveType})` : ''}
+                                        </span>
+                                      </td>
+                                      <td>{r.checkIn ? formatClock(r.checkIn) : '--:--'}</td>
+                                      <td>{r.checkOut ? formatClock(r.checkOut) : '--:--'}</td>
+                                      <td>{r.hours > 0 ? `${r.hours.toFixed(1)}h` : '--'}</td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                          {filteredRows.length > REC_PAGE_SIZE && (
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', fontSize: '12px', color: '#64748b' }}>
+                              <span>Showing {(safeRecPage - 1) * REC_PAGE_SIZE + 1}–{Math.min(safeRecPage * REC_PAGE_SIZE, filteredRows.length)} of {filteredRows.length} · Page {safeRecPage} of {totalRecPages}</span>
+                              <div style={{ display: 'flex', gap: '6px' }}>
+                                <button type="button" disabled={safeRecPage <= 1} onClick={() => setRecordsPage(p => Math.max(1, p - 1))} className="as-btn" style={{ padding: '4px 10px', fontSize: '12px' }}>Previous</button>
+                                <button type="button" disabled={safeRecPage >= totalRecPages} onClick={() => setRecordsPage(p => Math.min(totalRecPages, p + 1))} className="as-btn" style={{ padding: '4px 10px', fontSize: '12px' }}>Next</button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </>

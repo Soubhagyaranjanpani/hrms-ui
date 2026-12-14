@@ -40,6 +40,7 @@ import Designation from './Masters/Designation';
 import AttendancePolicy from './pages/AttendancePolicy';
 import AttendanceDashboard from './pages/AttendanceDashboard';
 import AttendanceSummary from './pages/AttendanceSummary';
+import AttendanceReport from './pages/AttendanceReport';
 import RosterManagement from './pages/RosterManagement';
 import MyRoster from './pages/MyRoster';
 import Profile from './pages/Profile';
@@ -86,6 +87,7 @@ import { ToastContainer } from './components/Toast';
 import { STORAGE_KEYS, getValidJwtToken } from './config/api.config';
 import ApprovedLeaves from './Leave/ApproveRejectLeave';
 import LeavePolicy from './Leave/LeavePolicy';
+import LeaveBalanceManager from './Leave/LeaveBalanceManager';
 import LeaveCalendar from './Leave/LeaveCalendar';
 import LeaveDashboard from './Leave/LeaveDashboard';
 import HolidayManagement from './Leave/HolidayManagement';
@@ -212,6 +214,7 @@ function App() {
           <Route path="attendance-policy" element={<AttendancePolicy user={currentUser} />} />
           <Route path="attendance-dashboard" element={<AttendanceDashboard user={currentUser} />} />
           <Route path="attendance-summary" element={<AttendanceSummary user={currentUser} />} />
+          <Route path="attendance-report" element={<AttendanceReport user={currentUser} />} />
           <Route path="roster-management" element={<RosterManagement user={currentUser} />} />
           <Route path="my-shift" element={<MyRoster user={currentUser} />} />
           <Route path="MyShift" element={<MyRoster user={currentUser} />} />
@@ -220,6 +223,7 @@ function App() {
           <Route path="profile" element={<Profile user={currentUser} />} />
           <Route path="approvedLeaves" element={<ApprovedLeaves user={currentUser} />} />
           <Route path="leavePolicy" element={<LeavePolicy user={currentUser} />} />
+          <Route path="leaveBalance" element={<LeaveBalanceManager user={currentUser} />} />
           <Route path="leaveCalendar" element={<LeaveCalendar user={currentUser} />} />
           <Route path="LeaveDashboard" element={<LeaveDashboard user={currentUser} />} />
           <Route path="holidays" element={<HolidayManagement user={currentUser} />} />

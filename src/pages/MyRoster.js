@@ -22,8 +22,11 @@ import {
   getEmployeeShiftForDate,
   filterBackendRecordsForCurrentEmployee,
   isBackendBusinessFailure,
-  extractBackendErrorMessage
+  extractBackendErrorMessage,
+  getRosterAssignments,
+  getShiftSystemSettings
 } from '../utils/rosterUtils';
+import { isDateWeeklyOffForEmployee, normalizeYMD } from '../utils/calendarPolicyUtils';
 
 const monthNames = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -438,12 +441,18 @@ export default function MyRoster({ user }) {
   }, [myLeaves]);
 
   const isDateWeeklyOff = useCallback((dateObj) => {
-    const dayOfWeek = dateObj.getDay();
-    const policy = activePolicy?.weeklyOffPolicy || 'SAT_SUN';
-    if (policy === 'SUN_WORKING') return false;
-    if (policy === 'SUN_ONLY') return dayOfWeek === 0;
-    return dayOfWeek === 0 || dayOfWeek === 6;
-  }, [activePolicy]);
+    const dateStr = normalizeYMD(dateObj);
+    const rosterMap = getRosterAssignments();
+    const sysSettings = shiftSettings || getShiftSystemSettings();
+    return isDateWeeklyOffForEmployee({
+      dateStr,
+      employeeId: employee?.id,
+      employee,
+      activePolicy,
+      rosterMap,
+      shiftSystemSettings: sysSettings,
+    });
+  }, [activePolicy, employee, shiftSettings]);
 
   // Calculate Calendar Days & Personal Schedule for the selected Month
   const calendarData = useMemo(() => {

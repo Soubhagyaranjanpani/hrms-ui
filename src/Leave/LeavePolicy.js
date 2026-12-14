@@ -1,17 +1,51 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  FaEdit,
+  FaArrowLeft,
+  FaCheckCircle,
+  FaExclamationCircle,
+  FaPlus,
+  FaShieldAlt,
+  FaFilter,
+  FaSave,
+} from 'react-icons/fa';
+import axios from 'axios';
+import { toast } from '../components/Toast';
+import LoadingSpinner from '../components/LoadingSpinner';
+import {
+  LEAVE_API,
+  getLeaveAuthHeaders,
+  getNormalizedLeaveRole,
+  unwrapApiData,
+  extractApiErrorMessage,
+  formatLeaveTypeLabel,
+} from './leaveApi';
 
+const ALLOCATION_METHODS = [
+  { value: 'FULL_ANNUAL', label: 'Full Annual (credit full annual limit)' },
+  { value: 'PRORATED_FROM_JOINING', label: 'Prorated From Joining Date' },
+  { value: 'MONTHLY_ACCRUAL', label: 'Monthly Accrual' },
+  { value: 'MANUAL_GRANT', label: 'Manual Grant' },
+];
 
+// Must stay aligned with com.hrms.leave.domain.enums.LeaveExpiryType and DB check constraint
+const EXPIRY_OPTIONS = [
+  { value: 'YEAR_END', label: 'End of Year' },
+  { value: 'FINANCIAL_YEAR_END', label: 'End of Financial Year' },
+  { value: 'NONE', label: 'Never Expires' },
+];
 
+const formatAllocationLabel = (value) => {
+  if (!value) return '—';
+  const match = ALLOCATION_METHODS.find((m) => m.value === value);
+  return match ? match.label : value;
+};
 
-
-
-
-
-import React, { useState, useEffect } from "react";
-import { FaEdit, FaArrowLeft, FaCheckCircle, FaExclamationCircle, FaPlus } from "react-icons/fa";
-import axios from "axios";
-import { API_ENDPOINTS, STORAGE_KEYS } from "../config/api.config";
-import { toast } from "../components/Toast"; 
-import LoadingSpinner from "../components/LoadingSpinner";
+const formatExpiryLabel = (value) => {
+  if (!value) return '—';
+  const match = EXPIRY_OPTIONS.find((o) => o.value === value);
+  return match ? match.label : value;
+};
 
 const FieldError = ({ msg }) =>
   msg ? (
@@ -20,413 +54,907 @@ const FieldError = ({ msg }) =>
     </span>
   ) : null;
 
-// Small toggle switch matching Branch page status toggle
-const ToggleSwitch = ({ name, checked, onChange, disabled, label }) => (
-  <label className="toggle-switch" style={{ display: "flex", alignItems: "center", gap: "8px", cursor: disabled ? "not-allowed" : "pointer" }}>
-    <div
-      className="toggle-container"
-      style={{
-        width: "28px",
-        height: "16px",
-        borderRadius: "50px",
-        backgroundColor: checked ? "var(--accent-indigo)" : "var(--border-medium)",
-        position: "relative",
-        transition: "background-color 0.2s ease",
-        cursor: disabled ? "not-allowed" : "pointer",
-        opacity: disabled ? 0.6 : 1,
-      }}
-      onClick={() => !disabled && onChange({ target: { name, type: "checkbox", checked: !checked } })}
-    >
-      <div
-        style={{
-          width: "12px",
-          height: "12px",
-          borderRadius: "50%",
-          backgroundColor: "white",
-          position: "absolute",
-          top: "2px",
-          left: checked ? "14px" : "2px",
-          transition: "left 0.2s ease",
-          boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
-        }}
-      />
+const ToggleSwitch = ({ name, checked, onChange, disabled, label, description }) => (
+  <label
+    className={`lp-toggle-card ${checked ? 'is-checked' : ''} ${disabled ? 'is-disabled' : ''}`}
+  >
+    <input
+      type="checkbox"
+      className="lp-toggle-input"
+      name={name}
+      checked={Boolean(checked)}
+      onChange={(e) =>
+        !disabled &&
+        onChange({ target: { name, type: 'checkbox', checked: e.target.checked } })
+      }
+      disabled={disabled}
+    />
+    <div className="lp-toggle-text">
+      <span className="lp-toggle-title">{label}</span>
+      {description && <span className="lp-toggle-desc">{description}</span>}
     </div>
-    {label && <span style={{ fontSize: "13px", fontWeight: "500", color: "var(--text-primary)" }}>{label}</span>}
+    <span className="lp-toggle-track" aria-hidden="true">
+      <span className="lp-toggle-thumb" />
+    </span>
   </label>
 );
 
-const LeavePolicy = () => {
-  const [searchQuery, setSearchQuery] = useState("");
+const INITIAL_FORM_DATA = {
+  leaveTypeId: '',
+  allocationMethod: 'PRORATED_FROM_JOINING',
+  carryForwardAllowed: false,
+  maxCarryForwardDays: '',
+  expiryType: 'YEAR_END',
+  accrualEnabled: false,
+  accrualPerMonth: '',
+  requiresApproval: true,
+  maxApprovalLevels: '2',
+  sandwichPolicyEnabled: false,
+  holidayIncludedInLeave: false,
+  weekendIncludedInLeave: false,
+  allowHalfDay: false,
+  allowBackdatedLeave: false,
+  maxLeaveDaysPerRequest: '',
+  documentRequired: false,
+};
+
+const LeavePolicy = ({ user, embedded = false }) => {
+  const userRole = getNormalizedLeaveRole(user);
+  const isHr = userRole === 'HR';
+
+  const [selectedLeaveTypeFilter, setSelectedLeaveTypeFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editingPolicy, setEditingPolicy] = useState(null);
+  const [activatingPolicy, setActivatingPolicy] = useState(null);
   const [loading, setLoading] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [leaveTypes, setLeaveTypes] = useState([]);
-
-  const [currentPage, setCurrentPage] = useState(1);
-  const [rowsPerPage] = useState(5);
-
-  const [formData, setFormData] = useState({
-    leaveTypeId: "",
-    carryForwardAllowed: false,
-    maxCarryForwardDays: "",
-    expiryType: "YEAR_END",
-    accrualEnabled: false,
-    accrualPerMonth: "",
-    requiresApproval: true,
-    maxApprovalLevels: "1",
-    sandwichPolicyEnabled: false,
-    holidayIncludedInLeave: false,
-    weekendIncludedInLeave: false,
-    allowHalfDay: false,
-    allowBackdatedLeave: false,
-    maxLeaveDaysPerRequest: "",
-    documentRequired: false,
-    isActive: true,
-  });
-
   const [policyData, setPolicyData] = useState([]);
+  const [formError, setFormError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [currentPage, setCurrentPage] = useState(1);
+  const [rowsPerPage] = useState(8);
 
-  const expiryTypeOptions = [
-    { value: "NEVER", label: "Never Expires" },
-    { value: "YEAR_END", label: "End of Year" },
-    { value: "FINANCIAL_YEAR_END", label: "End of Financial Year" },
-    { value: "AFTER_DAYS", label: "After Specific Days" },
-  ];
+  const [formData, setFormData] = useState(INITIAL_FORM_DATA);
 
-  const getAuthHeaders = () => {
-    const token = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
-    return { headers: { Authorization: `Bearer ${token}` } };
-  };
-
-  useEffect(() => {
-    fetchInitialData();
-  }, []);
-
-  const fetchInitialData = async () => {
+  const fetchInitialData = useCallback(async () => {
     setInitialLoading(true);
     try {
-      await Promise.all([fetchLeaveTypes(), fetchPolicies()]);
+      const headers = getLeaveAuthHeaders();
+      const [typesRes, policiesRes] = await Promise.all([
+        axios.get(LEAVE_API.LEAVE_TYPES, { headers, params: { flag: 0 } }),
+        isHr
+          ? axios.get(LEAVE_API.GET_ALL_LEAVE_POLICIES, { headers, params: { activeOnly: false } })
+          : axios.get(LEAVE_API.APPLICABLE_POLICIES, { headers }),
+      ]);
+
+      const rawTypes = unwrapApiData(typesRes.data);
+      setLeaveTypes(Array.isArray(rawTypes) ? rawTypes : []);
+
+      const rawPolicies = unwrapApiData(policiesRes.data);
+      if (isHr) {
+        setPolicyData(Array.isArray(rawPolicies) ? rawPolicies : []);
+      } else {
+        const mapped = (Array.isArray(rawPolicies) ? rawPolicies : [])
+          .filter((p) => p.hasActivePolicy)
+          .map((p) => ({
+            id: p.policyId,
+            leaveType: { id: p.leaveTypeId, name: p.leaveTypeName, isActive: p.leaveTypeActive },
+            allocationMethod: p.allocationMethod,
+            allowHalfDay: p.allowHalfDay,
+            allowBackdatedLeave: p.allowBackdatedLeave,
+            maxLeaveDaysPerRequest: p.maxLeaveDaysPerRequest,
+            documentRequired: p.documentRequired,
+            sandwichPolicyEnabled: p.sandwichPolicyEnabled,
+            holidayIncludedInLeave: p.holidayIncludedInLeave,
+            weekendIncludedInLeave: p.weekendIncludedInLeave,
+            isActive: true,
+          }));
+        setPolicyData(mapped);
+      }
     } catch (error) {
-      console.error("Error fetching initial data:", error);
-      toast.error("Error", "Failed to load leave policies data");
+      toast.error('Error', extractApiErrorMessage(error, 'Failed to load leave policies'));
     } finally {
       setInitialLoading(false);
     }
-  };
+  }, [isHr]);
 
-  const fetchLeaveTypes = async () => {
-    try {
-      const response = await axios.get(API_ENDPOINTS.LEAVE_TYPES, getAuthHeaders());
-      if (Array.isArray(response.data)) setLeaveTypes(response.data);
-      else if (response.data?.response && Array.isArray(response.data.response)) setLeaveTypes(response.data.response);
-      else if (response.data?.data && Array.isArray(response.data.data)) setLeaveTypes(response.data.data);
-    } catch (error) {
-      console.error("Error fetching leave types:", error);
-      toast.error("Error", "Failed to fetch leave types");
-      throw error;
-    }
-  };
+  useEffect(() => {
+    fetchInitialData();
+  }, [fetchInitialData]);
 
-  const fetchPolicies = async () => {
-    try {
-      const response = await axios.get(API_ENDPOINTS.GET_ALL_LEAVE_POLICIES, getAuthHeaders());
-      if (response.data?.response && Array.isArray(response.data.response)) setPolicyData(response.data.response);
-      else if (Array.isArray(response.data)) setPolicyData(response.data);
-      else if (response.data?.data && Array.isArray(response.data.data)) setPolicyData(response.data.data);
-    } catch (error) {
-      console.error("Error fetching policies:", error);
-      toast.error("Error", "Failed to fetch leave policies");
-      throw error;
-    }
+  const resetForm = (presetLeaveTypeId = '') => {
+    setFormError('');
+    setFieldErrors({});
+    setFormData({
+      ...INITIAL_FORM_DATA,
+      leaveTypeId: presetLeaveTypeId ? String(presetLeaveTypeId) : '',
+    });
   };
 
   const handleInputChange = (e) => {
     const { name, value, type, checked } = e.target;
-    setFormData(prev => ({ ...prev, [name]: type === "checkbox" ? checked : value }));
+    const nextVal = type === 'checkbox' ? checked : value;
+    setFieldErrors((prev) => ({ ...prev, [name]: '' }));
+    setFormError('');
+
+    setFormData((prev) => {
+      const next = { ...prev, [name]: nextVal };
+      if (name === 'allocationMethod') {
+        next.accrualEnabled = value === 'MONTHLY_ACCRUAL';
+        if (value !== 'MONTHLY_ACCRUAL') next.accrualPerMonth = '';
+      }
+      if (name === 'carryForwardAllowed' && !checked) {
+        next.maxCarryForwardDays = '';
+      }
+      return next;
+    });
+  };
+
+  const handleEdit = (policy) => {
+    setFormError('');
+    setFieldErrors({});
+    setEditingPolicy(policy);
+    const validExpiry = EXPIRY_OPTIONS.some((o) => o.value === policy.expiryType)
+      ? policy.expiryType
+      : 'YEAR_END';
+    const method = policy.allocationMethod || 'PRORATED_FROM_JOINING';
+    const carryAllowed = Boolean(policy.carryForwardAllowed);
+
+    setFormData({
+      leaveTypeId: policy.leaveType?.id ? String(policy.leaveType.id) : '',
+      allocationMethod: method,
+      carryForwardAllowed: carryAllowed,
+      maxCarryForwardDays: carryAllowed && policy.maxCarryForwardDays != null ? String(policy.maxCarryForwardDays) : '',
+      expiryType: validExpiry,
+      accrualEnabled: method === 'MONTHLY_ACCRUAL' || Boolean(policy.accrualEnabled),
+      accrualPerMonth: policy.accrualPerMonth != null && policy.accrualPerMonth !== 0 ? String(policy.accrualPerMonth) : '',
+      requiresApproval: policy.requiresApproval ?? true,
+      maxApprovalLevels: policy.maxApprovalLevels != null ? String(policy.maxApprovalLevels) : '2',
+      sandwichPolicyEnabled: Boolean(policy.sandwichPolicyEnabled),
+      holidayIncludedInLeave: Boolean(policy.holidayIncludedInLeave),
+      weekendIncludedInLeave: Boolean(policy.weekendIncludedInLeave),
+      allowHalfDay: Boolean(policy.allowHalfDay),
+      allowBackdatedLeave: Boolean(policy.allowBackdatedLeave),
+      maxLeaveDaysPerRequest:
+        policy.maxLeaveDaysPerRequest != null ? String(policy.maxLeaveDaysPerRequest) : '',
+      documentRequired: Boolean(policy.documentRequired),
+    });
+    setShowForm(true);
+  };
+
+  const validateForm = () => {
+    const errors = {};
+    if (!formData.leaveTypeId) {
+      errors.leaveTypeId = 'Please select a leave type.';
+    }
+    if (!formData.allocationMethod) {
+      errors.allocationMethod = 'Allocation method is required.';
+    }
+    if (formData.maxLeaveDaysPerRequest !== '') {
+      const maxReq = Number(formData.maxLeaveDaysPerRequest);
+      if (!Number.isInteger(maxReq) || maxReq < 1) {
+        errors.maxLeaveDaysPerRequest = 'Max days per request must be a whole number of at least 1.';
+      }
+    }
+    if (formData.carryForwardAllowed && formData.maxCarryForwardDays !== '') {
+      const maxCf = Number(formData.maxCarryForwardDays);
+      if (!Number.isInteger(maxCf) || maxCf < 0) {
+        errors.maxCarryForwardDays = 'Max carry forward days must be 0 or greater.';
+      }
+    }
+    if (formData.allocationMethod === 'MONTHLY_ACCRUAL') {
+      const accrual = Number(formData.accrualPerMonth);
+      if (!formData.accrualPerMonth || !Number.isInteger(accrual) || accrual <= 0) {
+        errors.accrualPerMonth = 'Monthly accrual must be a whole number greater than zero.';
+      }
+    }
+    setFieldErrors(errors);
+    const firstMsg = Object.values(errors)[0] || '';
+    setFormError(firstMsg);
+    return Object.keys(errors).length === 0;
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!formData.leaveTypeId) {
-      toast.warning("Validation Error", "Please select a leave type");
-      return;
-    }
+    setFormError('');
+    if (!validateForm()) return;
+
     setLoading(true);
     try {
+      const headers = getLeaveAuthHeaders();
       const payload = {
-        ...formData,
-        maxCarryForwardDays: formData.maxCarryForwardDays ? parseInt(formData.maxCarryForwardDays) : null,
-        accrualPerMonth: formData.accrualPerMonth ? parseFloat(formData.accrualPerMonth) : null,
-        maxApprovalLevels: formData.maxApprovalLevels ? parseInt(formData.maxApprovalLevels) : null,
-        maxLeaveDaysPerRequest: formData.maxLeaveDaysPerRequest ? parseInt(formData.maxLeaveDaysPerRequest) : null,
-        leaveTypeId: parseInt(formData.leaveTypeId),
+        leaveTypeId: Number(formData.leaveTypeId),
+        allocationMethod: formData.allocationMethod,
+        carryForwardAllowed: Boolean(formData.carryForwardAllowed),
+        maxCarryForwardDays:
+          formData.carryForwardAllowed && formData.maxCarryForwardDays !== ''
+            ? parseInt(formData.maxCarryForwardDays, 10)
+            : null,
+        expiryType: formData.expiryType,
+        accrualEnabled: formData.allocationMethod === 'MONTHLY_ACCRUAL',
+        accrualPerMonth:
+          formData.allocationMethod === 'MONTHLY_ACCRUAL' && formData.accrualPerMonth !== ''
+            ? parseInt(formData.accrualPerMonth, 10)
+            : 0,
+        requiresApproval: Boolean(formData.requiresApproval),
+        maxApprovalLevels: formData.maxApprovalLevels ? parseInt(formData.maxApprovalLevels, 10) : 2,
+        sandwichPolicyEnabled: Boolean(formData.sandwichPolicyEnabled),
+        holidayIncludedInLeave: Boolean(formData.holidayIncludedInLeave),
+        weekendIncludedInLeave: Boolean(formData.weekendIncludedInLeave),
+        allowHalfDay: Boolean(formData.allowHalfDay),
+        allowBackdatedLeave: Boolean(formData.allowBackdatedLeave),
+        maxLeaveDaysPerRequest:
+          formData.maxLeaveDaysPerRequest !== ''
+            ? parseInt(formData.maxLeaveDaysPerRequest, 10)
+            : null,
+        documentRequired: Boolean(formData.documentRequired),
       };
+
       if (editingPolicy) {
-        const { data } = await axios.put(API_ENDPOINTS.UPDATE_LEAVE_POLICY(editingPolicy.id), payload, getAuthHeaders());
-        if (Number(data?.status) >= 400) throw new Error(data.message || "Update failed");
-        toast.success("Success", "Leave policy updated successfully");
+        const res = await axios.put(LEAVE_API.UPDATE_LEAVE_POLICY(editingPolicy.id), payload, { headers });
+        unwrapApiData(res.data);
+        toast.success('Success', res.data?.message || 'Leave policy updated');
       } else {
-        const { data } = await axios.post(API_ENDPOINTS.CREATE_LEAVE_POLICY, payload, getAuthHeaders());
-        if (Number(data?.status) >= 400) throw new Error(data.message || "Creation failed");
-        toast.success("Success", "Leave policy created successfully");
+        const res = await axios.post(LEAVE_API.CREATE_LEAVE_POLICY, payload, { headers });
+        unwrapApiData(res.data);
+        toast.success('Success', res.data?.message || 'Leave policy draft created');
       }
-      await fetchPolicies();
-      resetForm();
+
+      await fetchInitialData();
       setShowForm(false);
       setEditingPolicy(null);
-      setCurrentPage(1);
+      resetForm();
     } catch (error) {
-      const errorMsg = error.response?.data?.message || error.response?.data?.error || "Error saving policy";
-      toast.error("Error", errorMsg);
+      const msg = extractApiErrorMessage(error, 'Failed to save leave policy');
+      setFormError(msg);
+      toast.error('Error', msg);
     } finally {
       setLoading(false);
     }
   };
 
-  const resetForm = () => {
-    setFormData({
-      leaveTypeId: "",
-      carryForwardAllowed: false,
-      maxCarryForwardDays: "",
-      expiryType: "YEAR_END",
-      accrualEnabled: false,
-      accrualPerMonth: "",
-      requiresApproval: true,
-      maxApprovalLevels: "1",
-      sandwichPolicyEnabled: false,
-      holidayIncludedInLeave: false,
-      weekendIncludedInLeave: false,
-      allowHalfDay: false,
-      allowBackdatedLeave: false,
-      maxLeaveDaysPerRequest: "",
-      documentRequired: false,
-      isActive: true,
-    });
+  const confirmActivatePolicy = async () => {
+    if (!activatingPolicy) return;
+    setLoading(true);
+    try {
+      const res = await axios.patch(
+        LEAVE_API.ACTIVATE_LEAVE_POLICY(activatingPolicy.id),
+        {},
+        { headers: getLeaveAuthHeaders() }
+      );
+      unwrapApiData(res.data);
+      toast.success(
+        'Policy Activated',
+        `${formatLeaveTypeLabel(activatingPolicy.leaveType?.name)} policy #${activatingPolicy.id} is now active.`
+      );
+      setActivatingPolicy(null);
+      await fetchInitialData();
+    } catch (error) {
+      toast.error('Activation Failed', extractApiErrorMessage(error, 'Unable to activate leave policy'));
+    } finally {
+      setLoading(false);
+    }
   };
-
-  const handleActivate = (policy) => {
-    handleEdit(policy);
-    setFormData(prev => ({ ...prev, isActive: true }));
-  };
-
-  const handleEdit = (policy) => {
-    setEditingPolicy(policy);
-    setFormData({
-      leaveTypeId: policy.leaveType?.id || "",
-      carryForwardAllowed: policy.carryForwardAllowed || false,
-      maxCarryForwardDays: policy.maxCarryForwardDays || "",
-      expiryType: policy.expiryType || "YEAR_END",
-      accrualEnabled: policy.accrualEnabled || false,
-      accrualPerMonth: policy.accrualPerMonth || "",
-      requiresApproval: policy.requiresApproval ?? true,
-      maxApprovalLevels: policy.maxApprovalLevels || "1",
-      sandwichPolicyEnabled: policy.sandwichPolicyEnabled || false,
-      holidayIncludedInLeave: policy.holidayIncludedInLeave || false,
-      weekendIncludedInLeave: policy.weekendIncludedInLeave || false,
-      allowHalfDay: policy.allowHalfDay || false,
-      allowBackdatedLeave: policy.allowBackdatedLeave || false,
-      maxLeaveDaysPerRequest: policy.maxLeaveDaysPerRequest || "",
-      documentRequired: policy.documentRequired || false,
-      isActive: policy.isActive ?? true,
-    });
-    setShowForm(true);
-  };
-
-  const getLeaveTypeName = (leaveTypeId) => {
-    const leaveType = leaveTypes.find(lt => lt.id === leaveTypeId);
-    return leaveType ? leaveType.name : "Unknown";
-  };
-
-  const formatBoolean = (value) => (value ? "Yes" : "No");
-
-  const filteredPolicies = policyData.filter(p =>
-    (p.leaveType?.name || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-    formatBoolean(p.carryForwardAllowed).toLowerCase().includes(searchQuery.toLowerCase())
-  );
-
-  const totalItems = filteredPolicies.length;
-  const totalPages = Math.ceil(totalItems / rowsPerPage);
-  const startIndex = (currentPage - 1) * rowsPerPage;
-  const endIndex = Math.min(startIndex + rowsPerPage, totalItems);
-  const currentPolicies = filteredPolicies.slice(startIndex, endIndex);
-
-  const goToPage = (page) => { if (page >= 1 && page <= totalPages) setCurrentPage(page); };
-  const handleSearch = (e) => { setSearchQuery(e.target.value); setCurrentPage(1); };
 
   if (initialLoading) return <LoadingSpinner message="Loading leave policies..." />;
 
-  // ================= LIST VIEW =================
+  const selectedTypeIdNum = selectedLeaveTypeFilter ? Number(selectedLeaveTypeFilter) : null;
+  const activeForSelected = selectedTypeIdNum
+    ? policyData.find((p) => p.leaveType?.id === selectedTypeIdNum && p.isActive)
+    : null;
+  const draftsForSelected = selectedTypeIdNum
+    ? policyData.filter((p) => p.leaveType?.id === selectedTypeIdNum && !p.isActive)
+    : [];
+
+  const filteredPolicies = policyData.filter((p) => {
+    if (selectedTypeIdNum && p.leaveType?.id !== selectedTypeIdNum) return false;
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    return (
+      (p.leaveType?.name || '').toLowerCase().includes(q) ||
+      (p.allocationMethod || '').toLowerCase().includes(q) ||
+      formatAllocationLabel(p.allocationMethod).toLowerCase().includes(q) ||
+      formatExpiryLabel(p.expiryType).toLowerCase().includes(q)
+    );
+  });
+
+  const totalItems = filteredPolicies.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / rowsPerPage));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * rowsPerPage;
+  const currentPolicies = filteredPolicies.slice(startIndex, startIndex + rowsPerPage);
+
   if (!showForm) {
     return (
-      <div className="emp-root">
-        <div className="emp-header" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
+      <div className={embedded ? '' : 'emp-root'}>
+        <div className="emp-header" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
           <div>
-            <h1 className="emp-title">Leave Policies</h1>
-            <p className="emp-subtitle">Manage leave rules and configurations</p>
+            <h1 className="emp-title" style={embedded ? { fontSize: '20px' } : undefined}>Leave Policies</h1>
+            <p className="emp-subtitle">
+              {isHr
+                ? 'Select a leave type to inspect its active company policy and drafts, then create, edit, or activate.'
+                : 'Read-only view of active leave policies. Only HR can create, edit, or activate policies.'}
+            </p>
           </div>
-          <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
-            <div className="emp-search-wrap" style={{ width: "250px" }}>
-              <span className="emp-search-icon">🔍</span>
-              <input type="text" className="emp-search-input" placeholder="Search by leave type..." value={searchQuery} onChange={handleSearch} />
-              {searchQuery && <button className="emp-search-clear" onClick={() => setSearchQuery("")}>✕</button>}
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <FaFilter size={12} color="var(--accent-indigo)" />
+              <select
+                className="filter-select"
+                value={selectedLeaveTypeFilter}
+                onChange={(e) => {
+                  setSelectedLeaveTypeFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
+                style={{ width: 'auto', minWidth: '180px' }}
+              >
+                <option value="">All Leave Types</option>
+                {leaveTypes.map((lt) => (
+                  <option key={lt.id} value={lt.id}>
+                    {formatLeaveTypeLabel(lt.name)} {lt.isActive ? '' : '(Inactive)'}
+                  </option>
+                ))}
+              </select>
             </div>
-            <button className="emp-add-btn" onClick={() => { setShowForm(true); setEditingPolicy(null); resetForm(); }}>
-              <FaPlus size={13} /> Add Policy
-            </button>
+
+            <div className="emp-search-wrap" style={{ width: '210px' }}>
+              <span className="emp-search-icon">🔍</span>
+              <input
+                type="text"
+                className="emp-search-input"
+                placeholder="Search policies..."
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentPage(1);
+                }}
+              />
+              {searchQuery && (
+                <button className="emp-search-clear" onClick={() => setSearchQuery('')}>✕</button>
+              )}
+            </div>
+
+            {isHr && (
+              <button
+                className="emp-add-btn"
+                onClick={() => {
+                  setEditingPolicy(null);
+                  resetForm(selectedLeaveTypeFilter);
+                  setShowForm(true);
+                }}
+              >
+                <FaPlus size={12} /> Create Policy Draft
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Selected Leave Type Active + Draft summary */}
+        {selectedTypeIdNum && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+              gap: '14px',
+              marginBottom: '20px',
+            }}
+          >
+            <div
+              className="stat-card"
+              style={{ padding: '16px', borderLeft: '4px solid #10b981', background: '#f0fdf4' }}
+            >
+              <div style={{ fontSize: '12px', fontWeight: 700, color: '#065f46', marginBottom: '6px' }}>
+                ACTIVE COMPANY POLICY
+              </div>
+              {activeForSelected ? (
+                <div style={{ fontSize: '13px', color: '#1e2340' }}>
+                  <div>
+                    <strong>Policy #{activeForSelected.id}</strong> •{' '}
+                    {formatAllocationLabel(activeForSelected.allocationMethod)}
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#4a5082', marginTop: '4px' }}>
+                    Half-day: {activeForSelected.allowHalfDay ? 'Allowed' : 'No'} | Backdated:{' '}
+                    {activeForSelected.allowBackdatedLeave ? 'Allowed' : 'No'} | Max/req:{' '}
+                    {activeForSelected.maxLeaveDaysPerRequest ?? 'No cap'}
+                    {isHr && (
+                      <>
+                        {' '}| Carry forward:{' '}
+                        {activeForSelected.carryForwardAllowed
+                          ? `Up to ${activeForSelected.maxCarryForwardDays ?? 'unlimited'}d`
+                          : 'No'}{' '}
+                        | Expiry: {formatExpiryLabel(activeForSelected.expiryType)}
+                      </>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div style={{ fontSize: '13px', color: '#b45309' }}>
+                  No active policy is currently configured for this leave type.
+                </div>
+              )}
+            </div>
+
+            <div
+              className="stat-card"
+              style={{ padding: '16px', borderLeft: '4px solid var(--accent-indigo)', background: '#fdf2f8' }}
+            >
+              <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--accent-indigo)', marginBottom: '6px' }}>
+                DRAFT POLICIES ({draftsForSelected.length})
+              </div>
+              <div style={{ fontSize: '12px', color: '#4a5082' }}>
+                {draftsForSelected.length > 0
+                  ? 'Activating a draft replaces the current active policy for this leave type.'
+                  : 'No drafts yet. Create a policy draft to configure or stage changes.'}
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="emp-table-card">
           <div className="emp-table-wrap">
             <table className="emp-table">
               <thead>
                 <tr>
-                  <th>#</th><th>Leave Type</th><th>Carry Forward</th><th>Max Carry Days</th><th>Accrual/Month</th><th>Approval</th><th>Half Day</th><th>Status</th><th style={{ textAlign: "center" }}>Actions</th>
+                  <th>#</th>
+                  <th>Leave Type</th>
+                  <th>Allocation</th>
+                  {isHr && <th>Carry Forward & Expiry</th>}
+                  <th>Half Day</th>
+                  <th>Backdated</th>
+                  <th>Max/Req</th>
+                  <th>Sandwich</th>
+                  <th>Other Rules</th>
+                  <th>Status</th>
+                  {isHr && <th style={{ textAlign: 'center' }}>Actions</th>}
                 </tr>
               </thead>
               <tbody>
-                {loading && currentPolicies.length === 0 ? (
-                  <tr><td colSpan="9" className="emp-empty"><div className="emp-empty-inner"><div className="emp-spinner"></div><p>Loading policies...</p></div></td></tr>
-                ) : currentPolicies.length > 0 ? (
-                  currentPolicies.map((policy, idx) => (
-                    <tr key={policy.id} className="emp-row">
-                      <td className="emp-sno">{startIndex + idx + 1}</td>
-                      <td>
-                        <div className="emp-info-cell">
-                          <div className="emp-avatar" style={{ background: "#e0e7ff", color: "#6366f1" }}>{policy.leaveType?.name?.charAt(0) || "L"}</div>
-                          <div><div className="emp-name">{policy.leaveType?.name || "Unknown"}</div>{policy.isActive && <span className="emp-pill emp-pill--indigo" style={{ fontSize: "10px", padding: "2px 8px" }}>Active</span>}</div>
-                        </div>
-                      </td>
-                      <td>{formatBoolean(policy.carryForwardAllowed)}</td>
-                      <td>{policy.maxCarryForwardDays || "-"}</td>
-                      <td>{policy.accrualPerMonth || "-"}</td>
-                      <td>{formatBoolean(policy.requiresApproval)}</td>
-                      <td>{formatBoolean(policy.allowHalfDay)}</td>
-                      <td><span className={`emp-pill`} style={{ background: policy.isActive ? "#d1fae5" : "#f3f4f6", color: policy.isActive ? "#065f46" : "#6b7280" }}>{policy.isActive ? "Active" : "Inactive"}</span></td>
-                      <td>
-                        <div className="emp-actions">
-                          <button className="emp-act emp-act--edit" onClick={() => handleEdit(policy)} title="Edit policy" disabled={loading}><FaEdit size={12} /></button>
-                          {!policy.isActive && <button className="emp-act" style={{ background: "#d1fae5", color: "#065f46" }} onClick={() => handleActivate(policy)} title="Activate policy"><FaCheckCircle size={12} /></button>}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                {currentPolicies.length > 0 ? (
+                  currentPolicies.map((policy) => {
+                    const extraRules = [
+                      policy.holidayIncludedInLeave ? 'Holiday Incl.' : null,
+                      policy.weekendIncludedInLeave ? 'Weekend Incl.' : null,
+                      policy.documentRequired ? 'Doc Req.' : null,
+                    ].filter(Boolean);
+
+                    return (
+                      <tr key={policy.id} className="emp-row">
+                        <td className="emp-sno">#{policy.id}</td>
+                        <td>
+                          <div style={{ fontWeight: 600, color: '#1e2340' }}>
+                            {formatLeaveTypeLabel(policy.leaveType?.name)}
+                          </div>
+                          {policy.leaveType && policy.leaveType.isActive === false && (
+                            <span style={{ fontSize: '11px', color: '#b91c1c' }}>Leave type inactive</span>
+                          )}
+                        </td>
+                        <td style={{ fontSize: '12px' }}>
+                          <div>{formatAllocationLabel(policy.allocationMethod)}</div>
+                          {policy.allocationMethod === 'MONTHLY_ACCRUAL' && policy.accrualPerMonth > 0 && (
+                            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                              +{policy.accrualPerMonth} day(s)/month
+                            </span>
+                          )}
+                        </td>
+                        {isHr && (
+                          <td style={{ fontSize: '12px' }}>
+                            <div>
+                              {policy.carryForwardAllowed
+                                ? `Yes (${policy.maxCarryForwardDays != null ? `${policy.maxCarryForwardDays}d max` : 'No cap'})`
+                                : 'No carry forward'}
+                            </div>
+                            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                              Expiry: {formatExpiryLabel(policy.expiryType)}
+                            </span>
+                          </td>
+                        )}
+                        <td>{policy.allowHalfDay ? 'Yes' : 'No'}</td>
+                        <td>{policy.allowBackdatedLeave ? 'Yes' : 'No'}</td>
+                        <td>{policy.maxLeaveDaysPerRequest ?? '—'}</td>
+                        <td>{policy.sandwichPolicyEnabled ? 'Yes' : 'No'}</td>
+                        <td style={{ fontSize: '11px' }}>
+                          {extraRules.length > 0 ? extraRules.join(', ') : 'None'}
+                        </td>
+                        <td>
+                          <span
+                            className="emp-pill"
+                            style={{
+                              background: policy.isActive ? '#d1fae5' : '#fef3c7',
+                              color: policy.isActive ? '#065f46' : '#92400e',
+                            }}
+                          >
+                            {policy.isActive ? 'Active' : 'Draft'}
+                          </span>
+                        </td>
+                        {isHr && (
+                          <td>
+                            <div className="emp-actions" style={{ justifyContent: 'center', gap: '6px' }}>
+                              <button
+                                className="emp-act emp-act--edit"
+                                onClick={() => handleEdit(policy)}
+                                title="Edit policy"
+                                disabled={loading}
+                              >
+                                <FaEdit size={12} />
+                              </button>
+                              {!policy.isActive && (
+                                <button
+                                  className="emp-act"
+                                  style={{
+                                    background: '#d1fae5',
+                                    color: '#065f46',
+                                    width: 'auto',
+                                    padding: '0 8px',
+                                    gap: '4px',
+                                    fontSize: '11px',
+                                    fontWeight: 600,
+                                  }}
+                                  onClick={() => setActivatingPolicy(policy)}
+                                  title="Activate policy (replaces current active policy)"
+                                  disabled={loading}
+                                >
+                                  <FaCheckCircle size={11} /> Activate
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })
                 ) : (
-                  <tr><td colSpan="9" className="emp-empty"><div className="emp-empty-inner"><div className="emp-empty-icon">📋</div><p>No leave policies found</p><small>Click "Add Policy" to create one</small></div></td></tr>
+                  <tr>
+                    <td colSpan={isHr ? 11 : 9} className="emp-empty">
+                      <div className="emp-empty-inner">
+                        <div className="emp-empty-icon">📋</div>
+                        <p>No leave policies found</p>
+                        <small>{isHr ? 'Click "Create Policy Draft" to configure one' : 'No active policies configured'}</small>
+                      </div>
+                    </td>
+                  </tr>
                 )}
               </tbody>
             </table>
           </div>
-          {totalItems > 0 && (
+
+          {totalItems > rowsPerPage && (
             <div className="emp-pagination">
-              <span className="emp-page-info">Showing {startIndex + 1} to {endIndex} of {totalItems} entries</span>
+              <span className="emp-page-info">
+                Showing {startIndex + 1} to {Math.min(startIndex + rowsPerPage, totalItems)} of {totalItems} policies
+              </span>
               <div className="emp-page-controls">
-                <button className="emp-page-btn" onClick={() => goToPage(currentPage - 1)} disabled={currentPage === 1 || loading}>« Prev</button>
-                {Array.from({ length: Math.min(totalPages, 5) }, (_, i) => {
-                  let pageNum;
-                  if (totalPages <= 5) pageNum = i + 1;
-                  else if (currentPage <= 3) pageNum = i + 1;
-                  else if (currentPage >= totalPages - 2) pageNum = totalPages - 4 + i;
-                  else pageNum = currentPage - 2 + i;
-                  return <button key={pageNum} className={`emp-page-num ${pageNum === currentPage ? "active" : ""}`} onClick={() => goToPage(pageNum)}>{pageNum}</button>;
-                })}
-                <button className="emp-page-btn" onClick={() => goToPage(currentPage + 1)} disabled={currentPage === totalPages || loading}>Next »</button>
+                <button
+                  className="emp-page-btn"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage === 1}
+                >
+                  « Prev
+                </button>
+                <button
+                  className="emp-page-btn"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage === totalPages}
+                >
+                  Next »
+                </button>
               </div>
             </div>
           )}
         </div>
+
+        {/* Activate confirmation modal */}
+        {activatingPolicy && (
+          <div className="emp-modal-overlay" onClick={() => !loading && setActivatingPolicy(null)}>
+            <div className="emp-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '440px' }}>
+              <div className="emp-modal-icon" style={{ background: '#d1fae5', color: '#065f46' }}>
+                <FaShieldAlt size={22} />
+              </div>
+              <h3 className="emp-modal-title">Activate Company Leave Policy?</h3>
+              <p className="emp-modal-body">
+                Activating policy <strong>#{activatingPolicy.id}</strong> for{' '}
+                <strong>{formatLeaveTypeLabel(activatingPolicy.leaveType?.name)}</strong> will{' '}
+                <strong>replace any currently active company policy</strong> for this leave type.
+              </p>
+              <div className="emp-modal-actions">
+                <button className="emp-modal-cancel" onClick={() => setActivatingPolicy(null)} disabled={loading}>
+                  Cancel
+                </button>
+                <button
+                  className="emp-modal-confirm"
+                  onClick={confirmActivatePolicy}
+                  disabled={loading}
+                  style={{ background: 'linear-gradient(135deg, #10b981, #059669)' }}
+                >
+                  {loading ? 'Activating...' : 'Confirm Activation'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
 
-  // ================= FORM VIEW (with small toggle switches) =================
   return (
-    <div className="emp-root">
-      <div className="emp-header" style={{ justifyContent: "space-between" }}>
+    <div className={embedded ? '' : 'emp-root'}>
+      <div className="emp-header" style={{ justifyContent: 'space-between' }}>
         <div>
-          <h1 className="emp-title">{editingPolicy ? "Edit Leave Policy" : "Create Leave Policy"}</h1>
-          <p className="emp-subtitle">{editingPolicy ? "Modify policy rules and settings" : "Define new leave policy rules"}</p>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <h1 className="emp-title" style={embedded ? { fontSize: '20px' } : undefined}>
+              {editingPolicy ? `Edit Leave Policy #${editingPolicy.id}` : 'Create Leave Policy Draft'}
+            </h1>
+            {editingPolicy && (
+              <span
+                className="emp-pill"
+                style={{
+                  background: editingPolicy.isActive ? '#d1fae5' : '#fef3c7',
+                  color: editingPolicy.isActive ? '#065f46' : '#92400e',
+                }}
+              >
+                {editingPolicy.isActive ? 'Active Policy' : 'Draft'}
+              </span>
+            )}
+          </div>
+          <p className="emp-subtitle">
+            {editingPolicy?.isActive
+              ? 'Changes saved here update the currently active company policy for this leave type.'
+              : 'Drafts are saved inactive until HR explicitly activates them.'}
+          </p>
         </div>
-        <button className="emp-back-btn" onClick={() => { setShowForm(false); setEditingPolicy(null); resetForm(); }}><FaArrowLeft size={12} /> Back</button>
+        <button
+          type="button"
+          className="emp-back-btn"
+          onClick={() => {
+            setShowForm(false);
+            setEditingPolicy(null);
+            resetForm();
+          }}
+        >
+          <FaArrowLeft size={12} /> Back
+        </button>
       </div>
 
       <div className="emp-form-wrap">
-        <form onSubmit={handleSubmit} className="emp-form-compact">
+        <form onSubmit={handleSubmit} noValidate className="emp-form-compact">
+          {formError && (
+            <div
+              role="alert"
+              style={{
+                background: '#fee2e2',
+                border: '1px solid #fecaca',
+                color: '#b91c1c',
+                padding: '10px 14px',
+                borderRadius: '10px',
+                fontSize: '13px',
+                marginBottom: '16px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+              }}
+            >
+              <FaExclamationCircle size={14} />
+              <span>{formError}</span>
+            </div>
+          )}
 
-          {/* Basic Information */}
           <div className="emp-form-section-compact">
-            <div className="emp-section-label">Basic Information</div>
+            <div className="emp-section-label">Policy Scope & Allocation</div>
             <div className="emp-form-grid-3col">
-              <div className="emp-field-compact" style={{ gridColumn: "span 2" }}>
-                <label className="required">Leave Type</label>
-                <select name="leaveTypeId" value={formData.leaveTypeId} onChange={handleInputChange} required disabled={loading}>
+              <div className={`emp-field-compact ${fieldErrors.leaveTypeId ? 'has-error' : ''}`}>
+                <label htmlFor="lp-leaveTypeId">
+                  Leave Type <span className="req">*</span>
+                </label>
+                <select
+                  id="lp-leaveTypeId"
+                  name="leaveTypeId"
+                  value={formData.leaveTypeId}
+                  onChange={handleInputChange}
+                  disabled={loading || Boolean(editingPolicy)}
+                >
                   <option value="">Select leave type</option>
-                  {leaveTypes.map(type => <option key={type.id} value={type.id}>{type.name} (Max: {type.maxDaysPerYear} days/year)</option>)}
+                  {leaveTypes.map((type) => (
+                    <option key={type.id} value={type.id}>
+                      {formatLeaveTypeLabel(type.name)}
+                      {type.maxDaysPerYear != null ? ` (${type.maxDaysPerYear} days/yr)` : ''}
+                      {type.isActive ? '' : ' [Inactive]'}
+                    </option>
+                  ))}
+                </select>
+                <FieldError msg={fieldErrors.leaveTypeId} />
+              </div>
+
+              <div className={`emp-field-compact ${fieldErrors.allocationMethod ? 'has-error' : ''}`}>
+                <label htmlFor="lp-allocationMethod">
+                  Allocation Method <span className="req">*</span>
+                </label>
+                <select
+                  id="lp-allocationMethod"
+                  name="allocationMethod"
+                  value={formData.allocationMethod}
+                  onChange={handleInputChange}
+                  disabled={loading}
+                >
+                  {ALLOCATION_METHODS.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                <FieldError msg={fieldErrors.allocationMethod} />
+              </div>
+
+              <div className={`emp-field-compact ${fieldErrors.maxLeaveDaysPerRequest ? 'has-error' : ''}`}>
+                <label htmlFor="lp-maxLeaveDaysPerRequest">Max Days Per Request</label>
+                <input
+                  id="lp-maxLeaveDaysPerRequest"
+                  type="number"
+                  min="1"
+                  step="1"
+                  name="maxLeaveDaysPerRequest"
+                  value={formData.maxLeaveDaysPerRequest}
+                  onChange={handleInputChange}
+                  disabled={loading}
+                  placeholder="e.g., 10"
+                />
+                <FieldError msg={fieldErrors.maxLeaveDaysPerRequest} />
+              </div>
+            </div>
+          </div>
+
+          <div className="emp-divider" />
+
+          <div className="emp-form-section-compact">
+            <div className="emp-section-label">Carry Forward, Expiry & Accrual</div>
+            <div className="emp-form-grid-3col">
+              <div className="emp-field-compact">
+                <label>Carry Forward</label>
+                <ToggleSwitch
+                  name="carryForwardAllowed"
+                  checked={formData.carryForwardAllowed}
+                  onChange={handleInputChange}
+                  disabled={loading}
+                  label="Carry Forward Allowed"
+                  description="Carry unused balance into next cycle"
+                />
+              </div>
+
+              <div className={`emp-field-compact ${fieldErrors.maxCarryForwardDays ? 'has-error' : ''}`}>
+                <label htmlFor="lp-maxCarryForwardDays">Max Carry Forward Days</label>
+                <input
+                  id="lp-maxCarryForwardDays"
+                  type="number"
+                  min="0"
+                  step="1"
+                  name="maxCarryForwardDays"
+                  value={formData.maxCarryForwardDays}
+                  onChange={handleInputChange}
+                  disabled={!formData.carryForwardAllowed || loading}
+                  placeholder={formData.carryForwardAllowed ? 'e.g., 15' : 'Enable carry forward first'}
+                />
+                <FieldError msg={fieldErrors.maxCarryForwardDays} />
+              </div>
+
+              <div className="emp-field-compact">
+                <label htmlFor="lp-expiryType">Expiry Type</label>
+                <select
+                  id="lp-expiryType"
+                  name="expiryType"
+                  value={formData.expiryType}
+                  onChange={handleInputChange}
+                  disabled={loading}
+                >
+                  {EXPIRY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
-              <div className="emp-field-compact">
-                <label>Status</label>
-                <ToggleSwitch name="isActive" checked={formData.isActive} onChange={handleInputChange} disabled={loading} label={formData.isActive ? "Active" : "Inactive"} />
-                <small className="task-hint-text">Only one policy per leave type can be active</small>
-              </div>
+
+              {formData.allocationMethod === 'MONTHLY_ACCRUAL' && (
+                <div className={`emp-field-compact ${fieldErrors.accrualPerMonth ? 'has-error' : ''}`}>
+                  <label htmlFor="lp-accrualPerMonth">
+                    Accrual Per Month (days) <span className="req">*</span>
+                  </label>
+                  <input
+                    id="lp-accrualPerMonth"
+                    type="number"
+                    min="1"
+                    step="1"
+                    name="accrualPerMonth"
+                    value={formData.accrualPerMonth}
+                    onChange={handleInputChange}
+                    disabled={loading}
+                    placeholder="e.g., 1"
+                  />
+                  <FieldError msg={fieldErrors.accrualPerMonth} />
+                </div>
+              )}
             </div>
           </div>
 
           <div className="emp-divider" />
 
-          {/* Carry Forward & Expiry */}
           <div className="emp-form-section-compact">
-            <div className="emp-section-label">Carry Forward & Expiry</div>
-            <div className="emp-form-grid-3col">
-              <div className="emp-field-compact"><ToggleSwitch name="carryForwardAllowed" checked={formData.carryForwardAllowed} onChange={handleInputChange} disabled={loading} label="Carry Forward Allowed" /></div>
-              <div className="emp-field-compact"><label>Max Carry Forward Days</label><input type="number" name="maxCarryForwardDays" value={formData.maxCarryForwardDays} onChange={handleInputChange} disabled={!formData.carryForwardAllowed || loading} placeholder="e.g., 30" /></div>
-              <div className="emp-field-compact"><label>Expiry Type</label><select name="expiryType" value={formData.expiryType} onChange={handleInputChange} disabled={loading}>{expiryTypeOptions.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}</select></div>
-            </div>
-          </div>
-
-          <div className="emp-divider" />
-
-          {/* Accrual Settings */}
-          <div className="emp-form-section-compact">
-            <div className="emp-section-label">Accrual Settings</div>
-            <div className="emp-form-grid-3col">
-              <div className="emp-field-compact"><ToggleSwitch name="accrualEnabled" checked={formData.accrualEnabled} onChange={handleInputChange} disabled={loading} label="Accrual Enabled" /></div>
-              <div className="emp-field-compact"><label>Accrual Per Month (days)</label><input type="number" step="0.5" name="accrualPerMonth" value={formData.accrualPerMonth} onChange={handleInputChange} disabled={!formData.accrualEnabled || loading} placeholder="e.g., 2.5" /></div>
-            </div>
-          </div>
-
-          <div className="emp-divider" />
-
-          {/* Approval Rules */}
-          <div className="emp-form-section-compact">
-            <div className="emp-section-label">Approval Rules</div>
-            <div className="emp-form-grid-3col">
-              <div className="emp-field-compact"><ToggleSwitch name="requiresApproval" checked={formData.requiresApproval} onChange={handleInputChange} disabled={loading} label="Requires Approval" /></div>
-              <div className="emp-field-compact"><label>Max Approval Levels</label><input type="number" name="maxApprovalLevels" value={formData.maxApprovalLevels} onChange={handleInputChange} disabled={!formData.requiresApproval || loading} placeholder="e.g., 2" /></div>
-              <div className="emp-field-compact"><label>Max Days Per Request</label><input type="number" name="maxLeaveDaysPerRequest" value={formData.maxLeaveDaysPerRequest} onChange={handleInputChange} disabled={loading} placeholder="e.g., 10" /></div>
-            </div>
-          </div>
-
-          <div className="emp-divider" />
-
-          {/* Advanced Settings - All Toggles (small size) */}
-          <div className="emp-form-section-compact">
-            <div className="emp-section-label">Advanced Settings</div>
-            <div className="emp-form-grid-3col">
-              <ToggleSwitch name="sandwichPolicyEnabled" checked={formData.sandwichPolicyEnabled} onChange={handleInputChange} disabled={loading} label="Sandwich Policy Enabled" />
-              <ToggleSwitch name="holidayIncludedInLeave" checked={formData.holidayIncludedInLeave} onChange={handleInputChange} disabled={loading} label="Holiday Included in Leave" />
-              <ToggleSwitch name="weekendIncludedInLeave" checked={formData.weekendIncludedInLeave} onChange={handleInputChange} disabled={loading} label="Weekend Included in Leave" />
-              <ToggleSwitch name="allowHalfDay" checked={formData.allowHalfDay} onChange={handleInputChange} disabled={loading} label="Allow Half Day Leave" />
-              <ToggleSwitch name="allowBackdatedLeave" checked={formData.allowBackdatedLeave} onChange={handleInputChange} disabled={loading} label="Allow Backdated Leave" />
-              <ToggleSwitch name="documentRequired" checked={formData.documentRequired} onChange={handleInputChange} disabled={loading} label="Document Required" />
+            <div className="emp-section-label">Rules & Options</div>
+            <div className="lp-rules-grid">
+              <ToggleSwitch
+                name="allowHalfDay"
+                checked={formData.allowHalfDay}
+                onChange={handleInputChange}
+                disabled={loading}
+                label="Allow Half-Day Leave"
+                description="Allow 0.5 day morning or afternoon leave"
+              />
+              <ToggleSwitch
+                name="allowBackdatedLeave"
+                checked={formData.allowBackdatedLeave}
+                onChange={handleInputChange}
+                disabled={loading}
+                label="Allow Backdated Leave"
+                description="Allow leave requests for past dates"
+              />
+              <ToggleSwitch
+                name="sandwichPolicyEnabled"
+                checked={formData.sandwichPolicyEnabled}
+                onChange={handleInputChange}
+                disabled={loading}
+                label="Sandwich Policy Enabled"
+                description="Count intervening holidays & weekends"
+              />
+              <ToggleSwitch
+                name="holidayIncludedInLeave"
+                checked={formData.holidayIncludedInLeave}
+                onChange={handleInputChange}
+                disabled={loading}
+                label="Holiday Included in Leave"
+                description="Deduct balance for holidays in range"
+              />
+              <ToggleSwitch
+                name="weekendIncludedInLeave"
+                checked={formData.weekendIncludedInLeave}
+                onChange={handleInputChange}
+                disabled={loading}
+                label="Weekend Included in Leave"
+                description="Deduct balance for weekly offs in range"
+              />
+              <ToggleSwitch
+                name="documentRequired"
+                checked={formData.documentRequired}
+                onChange={handleInputChange}
+                disabled={loading}
+                label="Document Required"
+                description="Require supporting proof on application"
+              />
             </div>
           </div>
 
           <div className="emp-form-actions">
-            <button type="button" className="emp-cancel-btn" onClick={() => { setShowForm(false); setEditingPolicy(null); resetForm(); }} disabled={loading}>Cancel</button>
-            <button type="submit" className="emp-add-btn" disabled={loading} style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-              {loading ? <><span className="emp-spinner" /> {editingPolicy ? "Updating..." : "Saving..."}</> : <>{editingPolicy ? "Update Policy" : "Save Policy"}</>}
+            <button
+              type="button"
+              className="emp-cancel-btn"
+              onClick={() => {
+                setShowForm(false);
+                setEditingPolicy(null);
+                resetForm();
+              }}
+              disabled={loading}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="emp-submit-btn" disabled={loading}>
+              {loading ? (
+                <>
+                  <span className="emp-spinner" /> Saving...
+                </>
+              ) : (
+                <>
+                  <FaSave size={13} />{' '}
+                  {editingPolicy ? 'Save Policy Changes' : 'Save Policy Draft'}
+                </>
+              )}
             </button>
           </div>
         </form>

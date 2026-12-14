@@ -52,6 +52,7 @@ export const API_ENDPOINTS = {
   GET_MY_ATTENDANCE: `${BASE_URL}/api/attendance/my`,
   GET_SUMMARY: `${BASE_URL}/api/attendance/summary`,
   GET_DASHBOARD: `${BASE_URL}/api/attendance/dashboard`,
+  GET_ALL_ATTENDANCE: `${BASE_URL}/api/attendance/all`,
 
   // ── Policy ──────────────────────────────────
 
@@ -107,9 +108,6 @@ export const API_ENDPOINTS = {
   APPROVE_LEAVE: `${BASE_URL}/api/leaves/approve`,
   REJECT_LEAVE: `${BASE_URL}/api/leaves/reject`,
 
-  DELETE_LEAVE: (id) =>
-    `${BASE_URL}/api/leaves/${id}`,
-
   LEAVE_TYPES: `${BASE_URL}/api/leave-type`,
 
   GET_LEAVE_BALANCE: (empId) =>
@@ -148,6 +146,9 @@ export const API_ENDPOINTS = {
 
   UPDATE_LEAVE_TYPE_STATUS: (id, active) =>
     `${BASE_URL}/api/leave-type/${id}/status?active=${active}`,
+
+  DELETE_LEAVE_TYPE: (id) =>
+    `${BASE_URL}/api/leave-type/${id}`,
 
   // ── Documents ───────────────────────────────
 
