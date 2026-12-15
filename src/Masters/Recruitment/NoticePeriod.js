@@ -1,118 +1,165 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  FaSave, FaTimes, FaPlus, FaSearch, FaEdit, FaTrash,
-  FaArrowLeft, FaArrowRight, FaCheckCircle,
-  FaTag, FaList, FaInfoCircle, FaClock, FaCalendarAlt
+  FaSave, FaTimes, FaPlus, FaSearch, FaEdit,
+  FaArrowLeft, FaExclamationCircle
 } from 'react-icons/fa';
 import axios from 'axios';
 import { toast } from '../../components/Toast';
 import LoadingSpinner from '../../components/LoadingSpinner';
 import { BASE_URL, STORAGE_KEYS } from '../../config/api.config';
 
+const NOTICE_PERIOD_API = `${BASE_URL}/api/recuirment`;
+
 const NoticePeriodMaster = () => {
-  // ─── State Management ──────────────────────────────────────
+  // ============================================
+  // STATE
+  // ============================================
   const [noticePeriods, setNoticePeriods] = useState([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
   const [showForm, setShowForm] = useState(false);
-  const [editingPeriod, setEditingPeriod] = useState(null);
+  const [editingItem, setEditingItem] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(0);
   const [rowsPerPage] = useState(5);
+
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [statusAction, setStatusAction] = useState({
     id: null,
     name: '',
-    newStatus: ''
+    newStatus: '',
   });
-  const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState(null);
 
-  // Form state
+  // Form state — matches NoticePeriodCreateReq DTO exactly:
+  // periodCode, periodName, days, description, status
   const [formData, setFormData] = useState({
-    noticePeriodCode: '',
-    noticePeriodName: '',
-    numberOfDays: '',
+    periodCode: '',
+    periodName: '',
+    days: '',
     description: '',
-    status: 'Active'
+    status: 'Active',
   });
 
   const [errors, setErrors] = useState({});
   const [touched, setTouched] = useState({});
 
-  // ─── Token helpers ─────────────────────────────────────────
+  // ============================================
+  // AUTH HELPERS
+  // ============================================
   const getAuthToken = () => localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
+
   const getAxiosConfig = () => ({
     headers: {
       Authorization: `Bearer ${getAuthToken()}`,
       'Content-Type': 'application/json',
     },
   });
+
   const ensureToken = () => {
-    const token = getAuthToken();
-    if (!token) {
+    if (!getAuthToken()) {
       toast.error('Authentication Required', 'Please login to continue');
       return false;
     }
     return true;
   };
 
-  // ─── Fetch all notice periods from API ─────────────────────
+  // ============================================
+  // FETCH NOTICE PERIODS
+  // ============================================
   const fetchNoticePeriods = useCallback(async () => {
     if (!ensureToken()) return;
     setLoading(true);
     try {
-      const res = await axios.get(`${BASE_URL}/fetchallNoticePeriod`, getAxiosConfig());
-      const data = res.data; // Array of notice periods
-      const mapped = data.map(item => ({
-        ...item,
-        // Map 'y'/'n' to 'Active'/'Inactive' for UI consistency
-        status: item.status === 'y' ? 'Active' : 'Inactive',
-        // Ensure days is treated as string for form input
-        numberOfDays: item.days !== undefined ? item.days.toString() : '0',
-        // Alias fields to match the original component's expectations
-        noticePeriodCode: item.periodCode,
-        noticePeriodName: item.periodName,
-      }));
+      const res = await axios.get(
+        `${NOTICE_PERIOD_API}/fetchallNoticePeriod`,
+        getAxiosConfig()
+      );
+
+      const raw = res.data?.response ?? res.data?.data ?? res.data ?? [];
+      const list = Array.isArray(raw) ? raw : [];
+
+      const mapped = list.map((item) => {
+        const isActive =
+          String(item.status ?? '').toLowerCase() === 'y' ||
+          item.status === true ||
+          String(item.status ?? '').toLowerCase() === 'active';
+
+        return {
+          id: item.id,
+          periodCode: item.periodCode ?? item.noticePeriodCode ?? item.statusCode ?? '',
+          periodName: item.periodName ?? item.noticePeriodName ?? item.statusName ?? '',
+          days: item.days ?? item.noticePeriodDays ?? '',
+          description: item.description || '',
+          status: isActive ? 'Active' : 'Inactive',
+        };
+      });
+
       setNoticePeriods(mapped);
     } catch (err) {
-      console.error('Fetch notice periods error:', err);
-      toast.error('Error', err.response?.data?.message || 'Failed to fetch notice periods');
+      console.error('🔴 [fetchNoticePeriods] error:', err);
+      toast.error(
+        'Error',
+        err.response?.status === 404
+          ? `Endpoint not found: ${NOTICE_PERIOD_API}/fetchallNoticePeriod`
+          : err.response?.data?.message || 'Failed to fetch notice periods'
+      );
       setNoticePeriods([]);
     } finally {
       setLoading(false);
     }
   }, []);
 
-  // Load data on mount
   useEffect(() => {
     fetchNoticePeriods();
   }, [fetchNoticePeriods]);
 
-  // ─── Utility functions ─────────────────────────────────────
-  const formatDate = (dateStr) => {
-    if (!dateStr) return '—';
-    return new Date(dateStr).toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  };
+  // ============================================
+  // DEBOUNCED SEARCH
+  // ============================================
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(searchTerm);
+      setPage(0);
+    }, 500);
+    return () => clearTimeout(t);
+  }, [searchTerm]);
 
-  const generateNoticePeriodCode = () => {
+  // ============================================
+  // FILTER + SORT + PAGINATE
+  // ============================================
+  const filteredItems = noticePeriods
+    .filter((item) => {
+      const search = debouncedSearch.toLowerCase();
+      return (
+        item.periodCode?.toLowerCase().includes(search) ||
+        item.periodName?.toLowerCase().includes(search) ||
+        (item.description && item.description.toLowerCase().includes(search))
+      );
+    })
+    .sort((a, b) => {
+      if (a.status === 'Active' && b.status === 'Inactive') return -1;
+      if (a.status === 'Inactive' && b.status === 'Active') return 1;
+      return 0;
+    });
+
+  const totalItems = filteredItems.length;
+  const totalPages = Math.ceil(totalItems / rowsPerPage);
+  const startIndex = page * rowsPerPage;
+  const currentItems = filteredItems.slice(startIndex, startIndex + rowsPerPage);
+
+  // ============================================
+  // UTILITIES
+  // ============================================
+  const generatePeriodCode = () => {
     const maxId = noticePeriods.reduce((max, item) => Math.max(max, item.id || 0), 0);
-    const count = maxId + 1;
-    const prefix = 'NP';
-    const padded = String(count).padStart(3, '0');
-    return `${prefix}${padded}`;
+    return `NP${String(maxId + 1).padStart(3, '0')}`;
   };
 
   const getPaginationRange = () => {
     const delta = 2;
     const range = [];
-    const totalPages = Math.ceil(filteredPeriods.length / rowsPerPage);
     const left = Math.max(0, page - delta);
     const right = Math.min(totalPages - 1, page + delta);
     if (left > 0) { range.push(0); if (left > 1) range.push('...'); }
@@ -121,119 +168,93 @@ const NoticePeriodMaster = () => {
     return range;
   };
 
-  // ─── Filter & pagination ───────────────────────────────────
-  const filteredPeriods = noticePeriods.filter(item => {
-    const search = searchTerm.toLowerCase();
-    return (
-      item.noticePeriodCode?.toLowerCase().includes(search) ||
-      item.noticePeriodName?.toLowerCase().includes(search) ||
-      item.numberOfDays?.toString().includes(search) ||
-      (item.description && item.description.toLowerCase().includes(search))
-    );
-  });
-
-  const totalItems = filteredPeriods.length;
-  const totalPages = Math.ceil(totalItems / rowsPerPage);
-  const startIndex = page * rowsPerPage;
-  const currentPeriods = filteredPeriods.slice(startIndex, startIndex + rowsPerPage);
-
-  // ─── Form validation ───────────────────────────────────────
+  // ============================================
+  // FORM HANDLERS
+  // ============================================
   const resetForm = () => {
     setFormData({
-      noticePeriodCode: generateNoticePeriodCode(),
-      noticePeriodName: '',
-      numberOfDays: '',
+      periodCode: generatePeriodCode(),
+      periodName: '',
+      days: '',
       description: '',
-      status: 'Active'
+      status: 'Active',
     });
     setErrors({});
     setTouched({});
-    setEditingPeriod(null);
+    setEditingItem(null);
   };
 
   const handleChange = (field, value) => {
-    setFormData({ ...formData, [field]: value });
-    if (touched[field]) {
-      validateField(field, value);
-    }
+    setFormData((prev) => ({ ...prev, [field]: value }));
+    if (touched[field]) validateField(field, value);
   };
 
   const validateField = (field, value) => {
     let error = '';
-    if (field === 'noticePeriodName') {
-      if (!value) {
-        error = 'Notice Period Name is required';
-      } else if (value.length > 100) {
-        error = 'Notice Period Name must be 100 characters or less';
-      } else if (/[^a-zA-Z0-9\s\-\.]/.test(value)) {
-        error = 'No special characters allowed';
-      } else {
-        const duplicate = noticePeriods.some(item =>
-          item.noticePeriodName.toLowerCase() === value.toLowerCase() &&
-          (!editingPeriod || item.id !== editingPeriod.id)
+    if (field === 'periodName') {
+      if (!value) error = 'Period Name is required';
+      else if (value.length > 100) error = 'Must be 100 characters or less';
+      else if (/[^a-zA-Z0-9\s\-\.]/.test(value)) error = 'No special characters allowed';
+      else {
+        const duplicate = noticePeriods.some(
+          (item) =>
+            item.periodName.toLowerCase() === value.toLowerCase() &&
+            (!editingItem || item.id !== editingItem.id)
         );
-        if (duplicate) {
-          error = 'Notice Period Name must be unique';
-        }
+        if (duplicate) error = 'Period Name must be unique';
       }
-    } else if (field === 'numberOfDays') {
+    } else if (field === 'days') {
       if (value === '' || value === null || value === undefined) {
-        error = 'Number of Days is required';
-      } else if (isNaN(value) || !Number.isInteger(Number(value))) {
-        error = 'Must be a whole number';
-      } else if (Number(value) < 0) {
-        error = 'Must be 0 or greater';
-      } else if (Number(value) > 365) {
-        error = 'Cannot exceed 365 days';
+        error = 'Days is required';
+      } else {
+        const n = Number(value);
+        if (Number.isNaN(n)) error = 'Days must be a number';
+        else if (n < 0) error = 'Days cannot be negative';
+        else if (n > 365) error = 'Days cannot exceed 365';
       }
     }
-    setErrors(prev => ({ ...prev, [field]: error }));
-    return error === '';
+    setErrors((prev) => ({ ...prev, [field]: error }));
   };
 
   const handleBlur = (field) => {
-    setTouched(prev => ({ ...prev, [field]: true }));
+    setTouched((prev) => ({ ...prev, [field]: true }));
     validateField(field, formData[field]);
   };
 
   const validateForm = () => {
-    const fieldsToValidate = ['noticePeriodName', 'numberOfDays'];
     const newErrors = {};
-    for (const field of fieldsToValidate) {
-      if (!formData[field] && formData[field] !== 0) {
-        newErrors[field] = 'This field is required';
-      }
+
+    if (!formData.periodName) {
+      newErrors.periodName = 'This field is required';
+    } else if (formData.periodName.length > 100) {
+      newErrors.periodName = 'Must be 100 characters or less';
+    } else if (/[^a-zA-Z0-9\s\-\.]/.test(formData.periodName)) {
+      newErrors.periodName = 'No special characters allowed';
+    } else {
+      const duplicate = noticePeriods.some(
+        (item) =>
+          item.periodName.toLowerCase() === formData.periodName.toLowerCase() &&
+          (!editingItem || item.id !== editingItem.id)
+      );
+      if (duplicate) newErrors.periodName = 'Period Name must be unique';
     }
-    if (formData.noticePeriodName) {
-      if (formData.noticePeriodName.length > 100) {
-        newErrors.noticePeriodName = 'Notice Period Name must be 100 characters or less';
-      } else if (/[^a-zA-Z0-9\s\-\.]/.test(formData.noticePeriodName)) {
-        newErrors.noticePeriodName = 'No special characters allowed';
-      } else {
-        const duplicate = noticePeriods.some(item =>
-          item.noticePeriodName.toLowerCase() === formData.noticePeriodName.toLowerCase() &&
-          (!editingPeriod || item.id !== editingPeriod.id)
-        );
-        if (duplicate) {
-          newErrors.noticePeriodName = 'Notice Period Name must be unique';
-        }
-      }
+
+    if (formData.days === '' || formData.days === null || formData.days === undefined) {
+      newErrors.days = 'This field is required';
+    } else {
+      const n = Number(formData.days);
+      if (Number.isNaN(n)) newErrors.days = 'Days must be a number';
+      else if (n < 0) newErrors.days = 'Days cannot be negative';
+      else if (n > 365) newErrors.days = 'Days cannot exceed 365';
     }
-    if (formData.numberOfDays !== '') {
-      const days = Number(formData.numberOfDays);
-      if (isNaN(days) || !Number.isInteger(days)) {
-        newErrors.numberOfDays = 'Must be a whole number';
-      } else if (days < 0) {
-        newErrors.numberOfDays = 'Must be 0 or greater';
-      } else if (days > 365) {
-        newErrors.numberOfDays = 'Cannot exceed 365 days';
-      }
-    }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
-  // ─── CRUD Operations ───────────────────────────────────────
+  // ============================================
+  // SUBMIT (Create / Update)
+  // ============================================
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!ensureToken()) return;
@@ -244,26 +265,26 @@ const NoticePeriodMaster = () => {
 
     setSubmitting(true);
     try {
+      // Matches NoticePeriodCreateReq EXACTLY:
+      // periodCode, periodName, days, description, status
       const payload = {
-        periodCode: formData.noticePeriodCode,
-        periodName: formData.noticePeriodName,
-        days: Number(formData.numberOfDays),
-        description: formData.description || '',
-        status: formData.status === 'Active' ? 'y' : 'n'
+        periodCode: formData.periodCode,
+        periodName: formData.periodName.trim(),
+        days: Number(formData.days),
+        description: formData.description?.trim() || '',
+        status: formData.status === 'Active' ? 'y' : 'n',
       };
 
-      if (editingPeriod) {
-        // Update existing
-        const res = await axios.put(
-          `${BASE_URL}/updateNoticePeriod/${editingPeriod.id}`,
+      if (editingItem) {
+        await axios.put(
+          `${NOTICE_PERIOD_API}/updateNoticePeriod/${editingItem.id}`,
           payload,
           getAxiosConfig()
         );
         toast.success('Success', 'Notice period updated successfully');
       } else {
-        // Create new
-        const res = await axios.post(
-          `${BASE_URL}/saveNoticePeriod`,
+        await axios.post(
+          `${NOTICE_PERIOD_API}/saveNoticePeriod`,
           payload,
           getAxiosConfig()
         );
@@ -275,8 +296,12 @@ const NoticePeriodMaster = () => {
       setPage(0);
       await fetchNoticePeriods();
     } catch (err) {
-      console.error('Submit error:', err);
-      toast.error('Error', err.response?.data?.message || 'Something went wrong');
+      console.error('🔴 [submit] error:', err);
+      toast.error(
+        'Error',
+        err.response?.data?.message ||
+          `Server error ${err.response?.status}: check backend console`
+      );
     } finally {
       setSubmitting(false);
     }
@@ -287,41 +312,32 @@ const NoticePeriodMaster = () => {
       toast.warning('Cannot Edit', 'Inactive notice periods cannot be edited');
       return;
     }
-    setEditingPeriod(item);
+    setEditingItem(item);
     setFormData({
-      noticePeriodCode: item.noticePeriodCode,
-      noticePeriodName: item.noticePeriodName,
-      numberOfDays: item.numberOfDays,
+      periodCode: item.periodCode,
+      periodName: item.periodName,
+      days: item.days !== '' && item.days !== null && item.days !== undefined ? String(item.days) : '',
       description: item.description || '',
-      status: item.status
+      status: item.status,
     });
     setShowForm(true);
   };
 
-  const handleDelete = (item) => {
-    setDeleteTarget(item);
-    setShowDeleteModal(true);
+  const handleAddNew = () => {
+    resetForm();
+    setFormData((prev) => ({ ...prev, periodCode: generatePeriodCode() }));
+    setShowForm(true);
   };
 
-  const confirmDelete = async () => {
-    if (!ensureToken()) return;
-    // Since there is no dedicated delete endpoint, we deactivate the record
-    try {
-      await axios.put(
-        `${BASE_URL}/updateNoticePeriodPeriod/${deleteTarget.id}`,
-        null,
-        getAxiosConfig()
-      );
-      toast.success('Deactivated', `${deleteTarget.noticePeriodName} has been deactivated`);
-      setShowDeleteModal(false);
-      setDeleteTarget(null);
-      await fetchNoticePeriods();
-    } catch (err) {
-      console.error('Delete (deactivate) error:', err);
-      toast.error('Error', err.response?.data?.message || 'Failed to deactivate');
-    }
+  const handleBackToList = () => {
+    resetForm();
+    setShowForm(false);
   };
 
+  // ============================================
+  // STATUS TOGGLE
+  // NOTE: endpoint is /updateNoticePeriodPeriod/{id} (double Period, per controller)
+  // ============================================
   const handleStatusToggle = (id, name, currentStatus) => {
     const newStatus = currentStatus === 'Active' ? 'Inactive' : 'Active';
     setStatusAction({ id, name, newStatus });
@@ -332,47 +348,38 @@ const NoticePeriodMaster = () => {
     if (!ensureToken()) return;
     try {
       await axios.put(
-        `${BASE_URL}/updateNoticePeriodPeriod/${statusAction.id}`,
+        `${NOTICE_PERIOD_API}/updateNoticePeriodPeriod/${statusAction.id}`,
         null,
         getAxiosConfig()
       );
       toast.success('Status Updated', `${statusAction.name} is now ${statusAction.newStatus}`);
       setShowStatusModal(false);
+      setStatusAction({ id: null, name: '', newStatus: '' });
       await fetchNoticePeriods();
     } catch (err) {
-      console.error('Status change error:', err);
-      toast.error('Error', err.response?.data?.message || 'Failed to change status');
+      console.error('🔴 [statusToggle] error:', err);
+      toast.error(
+        'Error',
+        err.response?.data?.message ||
+          `Server error ${err.response?.status}: check backend console`
+      );
     }
   };
 
-  const handleCancelForm = () => {
-    resetForm();
-    setShowForm(false);
-  };
-
-  const handleAddNew = () => {
-    resetForm();
-    setFormData(prev => ({ ...prev, noticePeriodCode: generateNoticePeriodCode() }));
-    setShowForm(true);
-  };
-
-  const handleBackToList = () => {
-    resetForm();
-    setShowForm(false);
-  };
-
-  // ─── Render ────────────────────────────────────────────────
-  if (loading && noticePeriods.length === 0) {
+  // ============================================
+  // RENDER GUARD
+  // ============================================
+  if (loading && !showForm && noticePeriods.length === 0) {
     return <LoadingSpinner message="Loading notice periods..." />;
   }
 
   return (
     <div className="cert-root">
-      {/* Header */}
+      {/* HEADER */}
       <div className="cert-header">
         <div>
           <h1 className="cert-title">Notice Period Master</h1>
-          <p className="cert-subtitle">Manage notice periods for candidate evaluation</p>
+          <p className="cert-subtitle">Manage notice periods for offer and joining workflows</p>
         </div>
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
           {!showForm && (
@@ -394,128 +401,113 @@ const NoticePeriodMaster = () => {
       </div>
 
       {showForm ? (
-        /* ─── FORM SECTION ─── */
+        /* ================= FORM ================= */
         <div className="cert-form-wrap">
           <form onSubmit={handleSubmit} className="cert-form-compact">
             <div className="cert-form-section-compact">
               <div className="cert-section-label">Notice Period Details</div>
               <div className="cert-form-grid-3col">
 
-                {/* Notice Period Code - Auto */}
                 <div className="cert-field-compact">
-                  <label className="required">Notice Period Code</label>
+                  <label>Period Code</label>
                   <input
                     type="text"
-                    className="form-control bg-light"
-                    value={formData.noticePeriodCode}
+                    value={formData.periodCode}
                     readOnly
                     placeholder="Auto-generated"
-                    style={{ fontSize: '14px', padding: '6px 12px', background: '#f3f4f6' }}
+                    style={{ fontSize: '14px', padding: '6px 12px', background: '#f8f9fc' }}
                   />
-                  <small style={{ fontSize: '12px', color: '#6b7280' }}>
-                    Auto-generated unique identifier
-                  </small>
+                  <small style={{ fontSize: '12px', color: '#6b7280' }}>Auto-generated</small>
                 </div>
 
-                {/* Notice Period Name - Required */}
-                <div className={`cert-field-compact ${touched.noticePeriodName && errors.noticePeriodName ? 'has-error' : ''}`}>
-                  <label className="required">Notice Period Name</label>
+                <div className={`cert-field-compact ${touched.periodName && errors.periodName ? 'has-error' : ''}`}>
+                  <label className="required">Period Name</label>
                   <input
                     type="text"
-                    placeholder="e.g., Immediate, 30 Days, 2 Months"
-                    value={formData.noticePeriodName}
-                    onChange={(e) => handleChange('noticePeriodName', e.target.value)}
-                    onBlur={() => handleBlur('noticePeriodName')}
+                    placeholder="e.g., 30 Days, 60 Days, Immediate"
+                    value={formData.periodName}
+                    onChange={(e) => handleChange('periodName', e.target.value)}
+                    onBlur={() => handleBlur('periodName')}
                     style={{ fontSize: '14px', padding: '6px 12px' }}
                   />
-                  <FieldError msg={errors.noticePeriodName} />
+                  <FieldError msg={errors.periodName} />
                   <small style={{ fontSize: '12px', color: '#6b7280' }}>
-                    Display name shown to recruiters
+                    Max 100 characters, no special characters
                   </small>
                 </div>
 
-                {/* Number of Days - Required */}
-                <div className={`cert-field-compact ${touched.numberOfDays && errors.numberOfDays ? 'has-error' : ''}`}>
-                  <label className="required">Number of Days</label>
+                <div className={`cert-field-compact ${touched.days && errors.days ? 'has-error' : ''}`}>
+                  <label className="required">Days</label>
                   <input
                     type="number"
                     min="0"
                     max="365"
-                    placeholder="Enter days"
-                    value={formData.numberOfDays}
-                    onChange={(e) => handleChange('numberOfDays', e.target.value)}
-                    onBlur={() => handleBlur('numberOfDays')}
+                    placeholder="e.g., 30"
+                    value={formData.days}
+                    onChange={(e) => handleChange('days', e.target.value)}
+                    onBlur={() => handleBlur('days')}
                     style={{ fontSize: '14px', padding: '6px 12px' }}
                   />
-                  <FieldError msg={errors.numberOfDays} />
+                  <FieldError msg={errors.days} />
                   <small style={{ fontSize: '12px', color: '#6b7280' }}>
-                    Actual notice period in days (0-365)
+                    Number of days (0–365)
                   </small>
                 </div>
 
-                {/* Description - Text Area */}
-                <div className="cert-field-compact" style={{ gridColumn: 'span 2' }}>
+                <div className="cert-field-compact" style={{ gridColumn: 'span 3' }}>
                   <label>Description</label>
                   <textarea
-                    rows="3"
+                    rows="2"
                     placeholder="Enter description (optional)"
                     value={formData.description}
                     onChange={(e) => handleChange('description', e.target.value)}
-                    style={{ 
-                      fontSize: '14px', 
-                      padding: '6px 12px', 
-                      resize: 'vertical', 
-                      minHeight: '80px',
-                      width: '100%'
-                    }}
+                    style={{ fontSize: '14px', padding: '6px 12px', resize: 'vertical', minHeight: '60px' }}
                   />
-                  <small style={{ fontSize: '12px', color: '#6b7280' }}>
-                    Additional explanation about the notice period
-                  </small>
                 </div>
 
               </div>
             </div>
 
-            {/* Form Actions */}
             <div className="cert-form-actions">
-              <button type="button" className="cert-cancel-btn" onClick={handleCancelForm}>
+              <button type="button" className="cert-cancel-btn" onClick={handleBackToList}>
                 <FaTimes size={12} /> Cancel
               </button>
-              <button type="submit" className="cert-add-btn" disabled={submitting} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <button
+                type="submit"
+                className="cert-add-btn"
+                disabled={submitting}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
                 {submitting ? (
-                  <><span className="cert-spinner" /> {editingPeriod ? 'Updating…' : 'Saving…'}</>
+                  <><span className="emp-spinner" /> {editingItem ? 'Updating…' : 'Saving…'}</>
                 ) : (
-                  <><FaSave size={12} /> {editingPeriod ? 'Update' : 'Save'}</>
+                  <><FaSave size={12} /> {editingItem ? 'Update' : 'Save'}</>
                 )}
               </button>
             </div>
           </form>
         </div>
       ) : (
-        /* ─── TABLE SECTION ─── */
+        /* ================= TABLE ================= */
         <>
-          {/* Search Bar */}
           <div className="emp-search-bar">
             <div className="emp-search-wrap">
               <FaSearch className="emp-search-icon" size={12} />
               <input
                 className="emp-search-input"
                 type="text"
-                placeholder="Search by code, name, days or description..."
+                placeholder="Search by code, name or description..."
                 value={searchTerm}
-                onChange={(e) => { setSearchTerm(e.target.value); setPage(0); }}
-                style={{ fontSize: '14px', padding: '6px 12px' }}
+                onChange={(e) => setSearchTerm(e.target.value)}
               />
               {searchTerm && (
-                <button className="cert-search-clear" onClick={() => { setSearchTerm(''); setPage(0); }}>
+                <button className="emp-search-clear" onClick={() => setSearchTerm('')}>
                   <FaTimes size={11} />
                 </button>
               )}
             </div>
           </div>
 
-          {/* Table */}
           <div className="cert-table-card">
             <div className="cert-table-wrap">
               <table className="cert-table">
@@ -527,73 +519,57 @@ const NoticePeriodMaster = () => {
                     <th style={{ textAlign: 'center' }}>Days</th>
                     <th>Description</th>
                     <th style={{ textAlign: 'center' }}>Status</th>
-                    <th style={{ width: '120px', textAlign: 'center' }}>Actions</th>
+                    <th style={{ width: '80px', textAlign: 'center' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {currentPeriods.length > 0 ? (
-                    currentPeriods.map((item, idx) => (
+                  {currentItems.length > 0 ? (
+                    currentItems.map((item, idx) => (
                       <tr key={item.id} className="cert-table-row-hover">
                         <td className="text-center">{startIndex + idx + 1}</td>
                         <td>
                           <span style={{ fontFamily: 'monospace', fontWeight: '500', fontSize: '13px' }}>
-                            {item.noticePeriodCode}
+                            {item.periodCode}
                           </span>
                         </td>
-                        <td>
-                          <strong>{item.noticePeriodName}</strong>
-                        </td>
+                        <td><strong>{item.periodName}</strong></td>
                         <td style={{ textAlign: 'center' }}>
-                          <span style={{
-                            background: '#e0e7ff',
-                            color: '#4f46e5',
-                            padding: '2px 12px',
-                            borderRadius: '12px',
-                            fontSize: '13px',
-                            fontWeight: '600'
-                          }}>
-                            {item.numberOfDays}
-                          </span>
+                          {item.days !== '' && item.days !== null && item.days !== undefined
+                            ? item.days
+                            : '—'}
                         </td>
-                        <td style={{ maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <td style={{ maxWidth: '250px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {item.description || '—'}
                         </td>
                         <td style={{ textAlign: 'center' }}>
                           <div
-                            className="d-flex align-items-center justify-content-center gap-1"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => handleStatusToggle(item.id, item.noticePeriodName, item.status)}
+                            style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
+                            onClick={() => handleStatusToggle(item.id, item.periodName, item.status)}
                           >
-                            <div
-                              style={{
-                                width: '28px',
-                                height: '16px',
-                                borderRadius: '50px',
-                                backgroundColor: item.status === 'Active' ? '#9d174d' : '#d1d5db',
-                                position: 'relative',
-                                transition: '.2s'
-                              }}
-                            >
-                              <div
-                                style={{
-                                  width: '12px',
-                                  height: '12px',
-                                  borderRadius: '50%',
-                                  background: '#fff',
-                                  position: 'absolute',
-                                  top: '2px',
-                                  left: item.status === 'Active' ? '14px' : '2px',
-                                  transition: '.2s'
-                                }}
-                              />
+                            <div style={{
+                              width: '28px',
+                              height: '16px',
+                              borderRadius: '50px',
+                              backgroundColor: item.status === 'Active' ? '#9d174d' : '#d1d5db',
+                              position: 'relative',
+                              transition: '.2s',
+                            }}>
+                              <div style={{
+                                width: '12px',
+                                height: '12px',
+                                borderRadius: '50%',
+                                background: '#fff',
+                                position: 'absolute',
+                                top: '2px',
+                                left: item.status === 'Active' ? '14px' : '2px',
+                                transition: '.2s',
+                              }} />
                             </div>
-                            <span
-                              style={{
-                                fontSize: '11px',
-                                fontWeight: 500,
-                                color: item.status === 'Active' ? '#9d174d' : '#94a3b8'
-                              }}
-                            >
+                            <span style={{
+                              fontSize: '11px',
+                              fontWeight: 500,
+                              color: item.status === 'Active' ? '#9d174d' : '#94a3b8',
+                            }}>
                               {item.status}
                             </span>
                           </div>
@@ -603,27 +579,14 @@ const NoticePeriodMaster = () => {
                             <button
                               className="cert-act cert-act--edit"
                               onClick={() => handleEdit(item)}
-                              title={item.status === 'Inactive' ? 'Cannot edit inactive record' : 'Edit'}
                               disabled={item.status === 'Inactive'}
+                              title={item.status === 'Inactive' ? 'Cannot edit inactive record' : 'Edit'}
                               style={{
                                 opacity: item.status === 'Inactive' ? 0.5 : 1,
-                                cursor: item.status === 'Inactive' ? 'not-allowed' : 'pointer'
+                                cursor: item.status === 'Inactive' ? 'not-allowed' : 'pointer',
                               }}
                             >
                               <FaEdit size={12} />
-                            </button>
-                            <button
-                              className="cert-act cert-act--delete"
-                              onClick={() => handleDelete(item)}
-                              title="Deactivate"
-                              style={{
-                                background: 'none',
-                                border: 'none',
-                                cursor: 'pointer',
-                                color: '#dc3545'
-                              }}
-                            >
-                              <FaTrash size={12} />
                             </button>
                           </div>
                         </td>
@@ -640,36 +603,23 @@ const NoticePeriodMaster = () => {
               </table>
             </div>
 
-            {/* Pagination */}
             {totalPages > 0 && (
               <div className="cert-table-footer">
                 <div className="cert-table-info" style={{ fontSize: '13px', color: '#6b7280' }}>
-                  Showing {startIndex + 1} to {Math.min(startIndex + rowsPerPage, totalItems)} of {totalItems} periods
+                  Showing {startIndex + 1} to {Math.min(startIndex + rowsPerPage, totalItems)} of {totalItems} notice periods
                 </div>
-
                 <div className="cert-pagination" style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
                   <button
-                    className="cert-page-btn"
                     disabled={page === 0}
                     onClick={() => setPage(page - 1)}
-                    style={{
-                      padding: '6px 12px',
-                      border: '1px solid #e5e7eb',
-                      background: 'white',
-                      borderRadius: '6px',
-                      cursor: 'pointer',
-                      fontSize: '12px'
-                    }}
-                  >
-                    ← Prev
-                  </button>
+                    style={{ padding: '6px 12px', border: '1px solid #e5e7eb', background: 'white', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
+                  >← Prev</button>
                   {getPaginationRange().map((pg, i) =>
                     pg === '...' ? (
-                      <span key={i} className="cert-page-dots" style={{ padding: '6px 4px', color: '#6b7280' }}>…</span>
+                      <span key={i} style={{ padding: '6px 4px', color: '#6b7280' }}>…</span>
                     ) : (
                       <button
                         key={pg}
-                        className={`cert-page-num ${pg === page ? 'active' : ''}`}
                         onClick={() => setPage(pg)}
                         style={{
                           padding: '6px 10px',
@@ -679,28 +629,16 @@ const NoticePeriodMaster = () => {
                           borderRadius: '6px',
                           cursor: 'pointer',
                           fontSize: '12px',
-                          minWidth: '34px'
+                          minWidth: '34px',
                         }}
-                      >
-                        {pg + 1}
-                      </button>
+                      >{pg + 1}</button>
                     )
                   )}
                   <button
-                    className="cert-page-btn"
                     disabled={page + 1 >= totalPages}
                     onClick={() => setPage(page + 1)}
-                    style={{
-                      padding: '6px 12px',
-                      border: '1px solid #e5e7eb',
-                      background: 'white',
-                      borderRadius: '6px',
-                      cursor: 'pointer',
-                      fontSize: '12px'
-                    }}
-                  >
-                    Next →
-                  </button>
+                    style={{ padding: '6px 12px', border: '1px solid #e5e7eb', background: 'white', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
+                  >Next →</button>
                 </div>
               </div>
             )}
@@ -708,7 +646,7 @@ const NoticePeriodMaster = () => {
         </>
       )}
 
-      {/* ─── STATUS CHANGE MODAL ─── */}
+      {/* STATUS CHANGE MODAL */}
       {showStatusModal && (
         <div className="emp-modal-overlay" onClick={() => setShowStatusModal(false)}>
           <div className="emp-modal" onClick={(e) => e.stopPropagation()}>
@@ -723,7 +661,7 @@ const NoticePeriodMaster = () => {
             </p>
             <p className="emp-modal-warn">
               {statusAction.newStatus === 'Inactive'
-                ? 'Inactive notice periods cannot be used for new recruitment transactions.'
+                ? 'Inactive notice periods cannot be used in new offer or joining workflows.'
                 : 'This notice period will become available for selection.'}
             </p>
             <div className="emp-modal-actions">
@@ -733,54 +671,15 @@ const NoticePeriodMaster = () => {
           </div>
         </div>
       )}
-
-      {/* ─── DELETE (DEACTIVATE) MODAL ─── */}
-      {showDeleteModal && (
-        <div className="emp-modal-overlay" onClick={() => setShowDeleteModal(false)}>
-          <div className="emp-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="emp-modal-icon">🗑️</div>
-            <h3 className="emp-modal-title">Deactivate Notice Period</h3>
-            <p className="emp-modal-body">
-              Are you sure you want to deactivate <strong>{deleteTarget?.noticePeriodName}</strong>?
-            </p>
-            <p className="emp-modal-warn">
-              The record will be set to inactive and cannot be edited until reactivated.
-            </p>
-            <div className="emp-modal-actions">
-              <button className="emp-modal-cancel" onClick={() => setShowDeleteModal(false)}>Cancel</button>
-              <button className="emp-modal-confirm" onClick={confirmDelete}>Deactivate</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <style jsx>{`
-        .cert-table-row-hover:hover {
-          background-color: #f9fafb;
-          transition: background-color 0.2s ease;
-        }
-        .cert-spinner {
-          display: inline-block; width: 16px; height: 16px;
-          border: 2px solid rgba(255,255,255,0.3); border-radius: 50%;
-          border-top-color: #fff; animation: spin 0.6s linear infinite;
-        }
-        @keyframes spin { to { transform: rotate(360deg); } }
-        .has-error input, .has-error textarea {
-          border-color: #dc3545 !important;
-          box-shadow: 0 0 0 3px rgba(220, 53, 69, 0.25) !important;
-        }
-        .text-danger.small {
-          color: #dc3545;
-          font-size: 12px;
-          display: block;
-          margin-top: 4px;
-        }
-      `}</style>
     </div>
   );
 };
 
-// ─── Field Error Component ────────────────────────────────────
-const FieldError = ({ msg }) => msg ? <span className="text-danger small">{msg}</span> : null;
+const FieldError = ({ msg }) =>
+  msg ? (
+    <span className="field-err">
+      <FaExclamationCircle size={10} /> {msg}
+    </span>
+  ) : null;
 
 export default NoticePeriodMaster;

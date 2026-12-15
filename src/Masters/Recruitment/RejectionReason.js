@@ -31,11 +31,10 @@ const RejectionReasonMaster = () => {
     newStatus: '',
   });
 
-  // Form state (matches Backend DTO)
+  // Form state — matches RejectionReasonReq DTO
   const [formData, setFormData] = useState({
     reasonCode: '',
     reasonName: '',
-    reasonCategory: '',
     description: '',
     reasonCategoryId: '',
   });
@@ -47,6 +46,8 @@ const RejectionReasonMaster = () => {
   // AUTH HELPERS
   // ============================================
   const getAuthToken = () => localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
+
+  // Only auth + content-type — no cache-control / pragma (they break CORS preflight)
   const axiosConfig = {
     headers: {
       Authorization: `Bearer ${getAuthToken()}`,
@@ -62,10 +63,8 @@ const RejectionReasonMaster = () => {
     return true;
   };
 
-
-
   // ============================================
-  // FETCH
+  // FETCH REASONS
   // ============================================
   const fetchReasons = useCallback(async () => {
     if (!ensureToken()) return;
@@ -75,30 +74,30 @@ const RejectionReasonMaster = () => {
         `${BASE_URL}/api/recuirment/getAllRejectionReason`,
         axiosConfig
       );
-      const list = Array.isArray(res.data) ? res.data : (res.data?.response || []);
+
+      const raw = res.data?.response ?? res.data?.data ?? res.data ?? [];
+      const list = Array.isArray(raw) ? raw : [];
 
       const mapped = list.map((item) => {
         const isActive =
-          String(item.status ?? '').toLowerCase() === 'y' || item.status === true;
+          String(item.status ?? '').toLowerCase() === 'y' ||
+          item.status === true ||
+          String(item.status ?? '').toLowerCase() === 'active';
+
         return {
           id: item.id,
           reasonCode: item.reasonCode || '',
           reasonName: item.reasonName || '',
           reasonCategory: item.reasonCategory || '',
-          reasonCategoryId: item.reasonCategoryId || '',
+          reasonCategoryId: item.reasonCategoryId ?? '',
           description: item.description || '',
           status: isActive ? 'Active' : 'Inactive',
-          createdBy: item.createdBy || '—',
-          createdDate: item.createdDate || null,
-          modifiedBy: item.modifiedBy || null,
-          modifiedDate: item.modifiedDate || null,
+          lastChangeBy: item.lastChangeBy || '—',
+          lastChangeAt: item.lastChangeAt || null,
         };
       });
 
-
       setReasons(mapped);
-      console.log('🔵 dp:', reasons);
-      console.log('🔵 [fetchReasons] og:', res);
     } catch (err) {
       console.error('🔴 [fetchReasons] error:', err);
       toast.error('Error', err.response?.data?.message || 'Failed to fetch rejection reasons');
@@ -108,6 +107,9 @@ const RejectionReasonMaster = () => {
     }
   }, []);
 
+  // ============================================
+  // FETCH CATEGORIES (normalized to { id, name })
+  // ============================================
   const fetchCategory = useCallback(async () => {
     if (!ensureToken()) return;
     try {
@@ -116,15 +118,28 @@ const RejectionReasonMaster = () => {
         axiosConfig
       );
 
-      setCategories(res.data || []);
+      const raw = res.data?.response ?? res.data?.data ?? res.data ?? [];
+      const list = Array.isArray(raw) ? raw : [];
 
+      const normalized = list
+        .map((c, i) => ({
+          id: c.id ?? c.reasonCategoryId ?? c.categoryId ?? i,
+          name:
+            c.reasonCategoryName ??
+            c.categoryName ??
+            c.reasonCategory ??
+            c.name ??
+            '',
+        }))
+        .filter((c) => c.name !== '');
+
+      setCategories(normalized);
     } catch (err) {
       console.error('🔴 [fetchCategory] error:', err);
       toast.error('Error', err.response?.data?.message || 'Failed to fetch reason categories');
       setCategories([]);
     }
   }, []);
-
 
   useEffect(() => {
     fetchReasons();
@@ -143,7 +158,7 @@ const RejectionReasonMaster = () => {
   }, [searchTerm]);
 
   // ============================================
-  // FILTERED + PAGINATED DATA
+  // FILTER + SORT + PAGINATE
   // ============================================
   const filteredReasons = reasons
     .filter((item) => {
@@ -197,9 +212,8 @@ const RejectionReasonMaster = () => {
     setFormData({
       reasonCode: generateReasonCode(),
       reasonName: '',
-      reasonCategory: '',
-      reasonCategoryId: '',
       description: '',
+      reasonCategoryId: '',
     });
     setErrors({});
     setTouched({});
@@ -207,7 +221,7 @@ const RejectionReasonMaster = () => {
   };
 
   const handleChange = (field, value) => {
-    setFormData({ ...formData, [field]: value });
+    setFormData((prev) => ({ ...prev, [field]: value }));
     if (touched[field]) validateField(field, value);
   };
 
@@ -225,7 +239,7 @@ const RejectionReasonMaster = () => {
         );
         if (duplicate) error = 'Reason Name must be unique';
       }
-    } else if (field === 'reasonCategory' && !value) {
+    } else if (field === 'reasonCategoryId' && !value) {
       error = 'Reason Category is required';
     }
     setErrors((prev) => ({ ...prev, [field]: error }));
@@ -237,10 +251,10 @@ const RejectionReasonMaster = () => {
   };
 
   const validateForm = () => {
-    debugger;
     const newErrors = {};
+
     if (!formData.reasonName) newErrors.reasonName = 'This field is required';
-    if (!formData.reasonCategoryId) newErrors.reasonCategoryId= 'This field is required';
+    if (!formData.reasonCategoryId) newErrors.reasonCategoryId = 'This field is required';
 
     if (formData.reasonName) {
       if (formData.reasonName.length > 100) {
@@ -261,14 +275,14 @@ const RejectionReasonMaster = () => {
     return Object.keys(newErrors).length === 0;
   };
 
-  console.log('🔵 [formData]', formData);
-
   // ============================================
   // SUBMIT (Create / Update)
   // ============================================
   const handleSubmit = async (e) => {
     e.preventDefault();
+
     if (!ensureToken()) return;
+
     if (!validateForm()) {
       toast.warning('Validation Error', 'Please fix the highlighted fields');
       return;
@@ -276,18 +290,14 @@ const RejectionReasonMaster = () => {
 
     setSubmitting(true);
     try {
-      // ✅ Payload matches backend DTO
+      // Matches RejectionReasonReq DTO exactly
       const payload = {
-        id: editingReason ? editingReason.id : 0,
         reasonCode: formData.reasonCode,
         reasonName: formData.reasonName.trim(),
-        reasonCategoryId: formData.reasonCategoryId,
-        // saveRejectionReason: 
         description: formData.description?.trim() || '',
         status: 'y',
+        reasonCategoryId: Number(formData.reasonCategoryId),
       };
-
-      console.log('formdata: ', formData);
 
       let res;
       if (editingReason) {
@@ -304,7 +314,7 @@ const RejectionReasonMaster = () => {
         );
       }
 
-      if (res.status === 200 || res.status === 201) {
+      if (res.status >= 200 && res.status < 300) {
         toast.success(
           'Success',
           editingReason ? 'Rejection reason updated' : 'Rejection reason created'
@@ -314,13 +324,13 @@ const RejectionReasonMaster = () => {
         setPage(0);
         fetchReasons();
       } else {
-        throw new Error(res.data?.message || 'Operation failed');
+        throw new Error(res.data?.message || `Unexpected status ${res.status}`);
       }
     } catch (err) {
       console.error('🔴 [submit] error:', err);
       toast.error(
         'Error',
-        err.response?.data?.message || err.message || 'Something went wrong'
+        err.response?.data?.message || err.response?.data || err.message || 'Something went wrong'
       );
     } finally {
       setSubmitting(false);
@@ -332,13 +342,20 @@ const RejectionReasonMaster = () => {
       toast.warning('Cannot Edit', 'Inactive reasons cannot be edited');
       return;
     }
+
+    const catId =
+      item.reasonCategoryId !== '' &&
+      item.reasonCategoryId !== null &&
+      item.reasonCategoryId !== undefined
+        ? Number(item.reasonCategoryId)
+        : '';
+
     setEditingReason(item);
     setFormData({
       reasonCode: item.reasonCode,
       reasonName: item.reasonName,
-      reasonCategory: item.reasonCategory,
-      reasonCategoryId: Number(item.reasonCategoryId),
       description: item.description || '',
+      reasonCategoryId: Number.isNaN(catId) ? '' : catId,
     });
     setShowForm(true);
   };
@@ -355,7 +372,8 @@ const RejectionReasonMaster = () => {
   };
 
   // ============================================
-  // STATUS TOGGLE (via Update endpoint)
+  // STATUS TOGGLE
+  // Backend toggle endpoint flips status — no body needed
   // ============================================
   const handleStatusToggle = (id, name, currentStatus) => {
     const newStatus = currentStatus === 'Active' ? 'Inactive' : 'Active';
@@ -368,17 +386,13 @@ const RejectionReasonMaster = () => {
     const { id, newStatus, name } = statusAction;
     setLoading(true);
     try {
-      const target = reasons.find((r) => r.id === id);
-      if (!target) throw new Error('Reason not found');
-
-
       const res = await axios.put(
         `${BASE_URL}/api/recuirment/updateRejectionReasonStatus/${id}`,
-        { status: newStatus === 'Active' ? 'y' : 'n' },
+        null,
         axiosConfig
       );
 
-      if (res.status === 200) {
+      if (res.status >= 200 && res.status < 300) {
         toast.success('Status Updated', `${name} is now ${newStatus}`);
         fetchReasons();
       } else {
@@ -440,7 +454,6 @@ const RejectionReasonMaster = () => {
                   <label>Reason Code</label>
                   <input
                     type="text"
-                    className="form-control bg-light"
                     value={formData.reasonCode}
                     readOnly
                     placeholder="Auto-generated"
@@ -465,27 +478,29 @@ const RejectionReasonMaster = () => {
                   </small>
                 </div>
 
-                <div className={`cert-field-compact ${touched.reasonCategory && errors.reasonCategory ? 'has-error' : ''}`}>
+                <div className={`cert-field-compact ${touched.reasonCategoryId && errors.reasonCategoryId ? 'has-error' : ''}`}>
                   <label className="required">Reason Category</label>
                   <select
-  value={formData.reasonCategoryId ?? ''}
-  onChange={(e) =>
-    handleChange(
-      'reasonCategoryId',
-      e.target.value === '' ? '' : Number(e.target.value)
-    )
-  }
-  onBlur={() => handleBlur('reasonCategoryId')}
-  style={{ fontSize: '14px', padding: '6px 12px' }}
->
-  <option value="">Select Category</option>
-
-  {categories.map((cat) => (
-    <option key={cat.id} value={Number(cat.id)}>
-      {cat.reasonCategoryName}
-    </option>
-  ))}
-</select>
+                    value={formData.reasonCategoryId ?? ''}
+                    onChange={(e) =>
+                      handleChange(
+                        'reasonCategoryId',
+                        e.target.value === '' ? '' : Number(e.target.value)
+                      )
+                    }
+                    onBlur={() => handleBlur('reasonCategoryId')}
+                    style={{ fontSize: '14px', padding: '6px 12px', width: '100%', borderRadius: '8px', border: '1px solid #d1d5db' }}
+                  >
+                    <option value="">Select Category</option>
+                    {categories.length === 0 && (
+                      <option value="" disabled>Loading categories…</option>
+                    )}
+                    {categories.map((cat) => (
+                      <option key={cat.id} value={Number(cat.id)}>
+                        {cat.name}
+                      </option>
+                    ))}
+                  </select>
                   <FieldError msg={errors.reasonCategoryId} />
                 </div>
 
@@ -499,6 +514,7 @@ const RejectionReasonMaster = () => {
                     style={{ fontSize: '14px', padding: '6px 12px', resize: 'vertical', minHeight: '60px' }}
                   />
                 </div>
+
               </div>
             </div>
 
@@ -568,13 +584,14 @@ const RejectionReasonMaster = () => {
                         </td>
                         <td><strong>{item.reasonName}</strong></td>
                         <td>
-                          <span className="cert-status-badge" style={{
+                          <span style={{
                             background: '#e0e7ff',
                             color: '#4f46e5',
                             fontSize: '12px',
                             padding: '2px 10px',
+                            borderRadius: '10px',
                           }}>
-                            {item.reasonCategory}
+                            {item.reasonCategory || '—'}
                           </span>
                         </td>
                         <td style={{ maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -582,8 +599,7 @@ const RejectionReasonMaster = () => {
                         </td>
                         <td style={{ textAlign: 'center' }}>
                           <div
-                            className="d-flex align-items-center justify-content-center gap-1"
-                            style={{ cursor: 'pointer' }}
+                            style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
                             onClick={() => handleStatusToggle(item.id, item.reasonName, item.status)}
                           >
                             <div style={{
@@ -620,7 +636,11 @@ const RejectionReasonMaster = () => {
                               className="cert-act cert-act--edit"
                               onClick={() => handleEdit(item)}
                               disabled={item.status === 'Inactive'}
-                              style={{ opacity: item.status === 'Inactive' ? 0.5 : 1 }}
+                              title={item.status === 'Inactive' ? 'Cannot edit inactive record' : 'Edit'}
+                              style={{
+                                opacity: item.status === 'Inactive' ? 0.5 : 1,
+                                cursor: item.status === 'Inactive' ? 'not-allowed' : 'pointer',
+                              }}
                             >
                               <FaEdit size={12} />
                             </button>
@@ -646,7 +666,6 @@ const RejectionReasonMaster = () => {
                 </div>
                 <div className="cert-pagination" style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
                   <button
-                    className="cert-page-btn"
                     disabled={page === 0}
                     onClick={() => setPage(page - 1)}
                     style={{ padding: '6px 12px', border: '1px solid #e5e7eb', background: 'white', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
@@ -672,7 +691,6 @@ const RejectionReasonMaster = () => {
                     )
                   )}
                   <button
-                    className="cert-page-btn"
                     disabled={page + 1 >= totalPages}
                     onClick={() => setPage(page + 1)}
                     style={{ padding: '6px 12px', border: '1px solid #e5e7eb', background: 'white', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
