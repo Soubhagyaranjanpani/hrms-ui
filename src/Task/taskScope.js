@@ -383,6 +383,7 @@ export const fetchScopedEmployeesPool = async (user, options = {}) => {
 
   if (assigneesJson) {
     extractArray(assigneesJson).forEach(group => {
+      if (!group || typeof group !== 'object') return;
       if (Array.isArray(group.employees)) {
         group.employees.forEach(emp =>
           mergeEmployee({
@@ -508,7 +509,7 @@ export const scopeTasksForCurrentUser = (
   departments = [],
   options = {}
 ) => {
-  const raw = Array.isArray(tasks) ? tasks : [];
+  const raw = Array.isArray(tasks) ? tasks.filter(t => t && typeof t === 'object' && t.id != null) : [];
   const currentUser = user || getStoredUser();
   const userRole = getNormalizedRole(currentUser);
   if (userRole === 'Admin') return raw;

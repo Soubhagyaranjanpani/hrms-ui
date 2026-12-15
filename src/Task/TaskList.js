@@ -39,6 +39,7 @@ const PRIORITY_BG     = { Critical: '#fee2e2', High: '#fef2f2', Medium: '#fef3c7
 const PRIORITY_RANK   = { Critical: 4, High: 3, Medium: 2, Low: 1 };
 
 const STATUS_LABELS = {
+  DRAFT:            'Draft',
   PENDING_APPROVAL: 'Pending Approval',
   IN_PROGRESS:      'In Progress',
   COMPLETED:        'Completed',
@@ -212,21 +213,21 @@ export default function TaskList({ user }) {
   }, [tasks, scopedEmployees, departments, poolLoaded, onlySubtasks, userRole]);
 
   // Resolve branch/department display names safely
-  const getTaskBranchName = (t) => {
+  const getTaskBranchName = useCallback((t) => {
     if (t.branchName) return t.branchName;
     if (typeof t.branch === 'object' && t.branch?.name) return t.branch.name;
     if (typeof t.branch === 'string' && isNaN(Number(t.branch))) return t.branch;
     const found = branches.find(b => String(b.id) === String(t.branchId ?? t.branch));
     return found?.name || '—';
-  };
+  }, [branches]);
 
-  const getTaskDeptName = (t) => {
+  const getTaskDeptName = useCallback((t) => {
     if (t.departmentName) return t.departmentName;
     if (typeof t.department === 'object' && t.department?.name) return t.department.name;
     if (typeof t.department === 'string' && isNaN(Number(t.department))) return t.department;
     const found = departments.find(d => String(d.id) === String(t.departmentId ?? t.department));
     return found?.name || '—';
-  };
+  }, [departments]);
 
   // Dynamic filter options
   const branchOptions = useMemo(() => {
@@ -236,7 +237,7 @@ export default function TaskList({ user }) {
       if (n && n !== '—') names.add(n);
     });
     return [...names].sort();
-  }, [branches, safeTasks, departments]);
+  }, [branches, safeTasks, getTaskBranchName]);
 
   const deptOptions = useMemo(() => {
     const selectedBranchObj = branches.find(b => b.name === filterBranch);
@@ -254,7 +255,7 @@ export default function TaskList({ user }) {
       if (n && n !== '—') names.add(n);
     });
     return [...names].sort();
-  }, [departments, branches, safeTasks, filterBranch]);
+  }, [departments, branches, safeTasks, filterBranch, getTaskBranchName, getTaskDeptName]);
 
   const assigneeOptions = useMemo(() => {
     const set = new Set();
@@ -341,7 +342,7 @@ export default function TaskList({ user }) {
   }, [
     safeTasks, filterBranch, filterDepartment, filterStatus,
     filterPriority, filterAssignee, filterDueDate, search,
-    sortConfig, branches, departments
+    sortConfig, getTaskBranchName, getTaskDeptName
   ]);
 
   const totalPages = Math.max(1, Math.ceil(filteredAndSorted.length / pageSize));

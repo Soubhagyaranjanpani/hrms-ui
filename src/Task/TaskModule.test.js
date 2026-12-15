@@ -190,9 +190,7 @@ describe('Task Leave Availability & Overlap Blocking', () => {
     expect(screen.queryByText('Task Item 6')).not.toBeInTheDocument();
 
     // Clicking Pending Tasks KPI card filters down to Pending rows
-    const pendingKpiCard = screen.getAllByText('Pending Tasks').find((el) => el.closest('.tm-kpi-card'))?.closest('.tm-kpi-card');
-    expect(pendingKpiCard).toBeTruthy();
-    fireEvent.click(pendingKpiCard);
+    fireEvent.click(screen.getByText('Awaiting acceptance'));
     expect(screen.getByText('Task Item 1')).toBeInTheDocument();
     expect(screen.getByText('Task Item 2')).toBeInTheDocument();
     expect(screen.queryByText('Task Item 3')).not.toBeInTheDocument();
@@ -244,5 +242,145 @@ describe('Task Leave Availability & Overlap Blocking', () => {
     // Non-blocking: Create Task remains enabled
     const submitBtn = screen.getByRole('button', { name: /Create Task/i });
     expect(submitBtn).not.toBeDisabled();
+  });
+});
+
+describe('TaskDashboard Admin real ApiResponse binding', () => {
+  const okJson = (payload) =>
+    Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(payload),
+      text: () => Promise.resolve(JSON.stringify(payload)),
+    });
+
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    jest.clearAllMocks();
+    localStorage.clear();
+    localStorage.setItem('roleName', 'ADMIN');
+    localStorage.setItem('jwtToken', 'tok');
+    localStorage.setItem(
+      'userData',
+      JSON.stringify({ id: 1, email: 'admin@test.com', name: 'Admin User', role: 'ADMIN' })
+    );
+    global.fetch = jest.fn();
+  });
+
+  test('binds Admin wrapped ApiResponse payloads, tolerates null items, and renders drawer author', async () => {
+    global.fetch.mockImplementation((url) => {
+      if (url.includes('/api/tasks/501/submissions')) {
+        return okJson({ status: 200, message: 'success', response: [] });
+      }
+      if (url.includes('/api/tasks/501')) {
+        return okJson({
+          status: 200,
+          message: 'success',
+          response: {
+            id: 501,
+            title: 'Admin Review Task',
+            assignedTo: 'Alex Manager',
+            assignedToId: 2,
+            assignedBy: 'Admin User',
+            assignedById: 1,
+            branchId: 10,
+            branchName: 'HQ',
+            departmentId: 100,
+            department: 'Engineering',
+            priority: 'HIGH',
+            status: 'IN_PROGRESS',
+            progress: 40,
+            dueDate: '2026-12-22T00:00:00',
+            comments: [
+              { id: 1, author: 'Alex Manager', comment: 'Looking into this', createdAt: '2026-12-15T10:00:00' },
+            ],
+            subtasks: [],
+          },
+        });
+      }
+      if (url.includes('/api/tasks/assignees')) {
+        return okJson({
+          status: 200,
+          message: 'success',
+          response: [
+            null,
+            {
+              departmentId: 100,
+              departmentName: 'Engineering',
+              employees: [{ id: 2, name: 'Alex Manager', roleName: 'MANAGER' }],
+            },
+          ],
+        });
+      }
+      if (url.includes('/api/tasks')) {
+        return okJson({
+          status: 200,
+          message: 'success',
+          response: [
+            null,
+            {
+              id: 501,
+              title: 'Admin Review Task',
+              assignedTo: 'Alex Manager',
+              assignedToId: 2,
+              assignedBy: 'Admin User',
+              assignedById: 1,
+              branchId: 10,
+              departmentId: 100,
+              priority: 'HIGH',
+              status: 'IN_PROGRESS',
+              progress: 40,
+              dueDate: '2026-12-22T00:00:00',
+              subtasks: [],
+            },
+          ],
+        });
+      }
+      if (url.includes('/branches/list')) {
+        return okJson({ status: 200, message: 'success', response: [null, { id: 10, name: 'HQ' }] });
+      }
+      if (url.includes('/departments/list')) {
+        return okJson({
+          status: 200,
+          message: 'success',
+          response: [null, { id: 100, name: 'Engineering', branchId: 10 }],
+        });
+      }
+      if (url.includes('/api/employees')) {
+        return okJson({
+          status: 200,
+          message: 'success',
+          response: {
+            content: [{ id: 2, name: 'Alex Manager', roleName: 'MANAGER', departmentId: 100, branchId: 10 }],
+            totalPages: 1,
+            totalElements: 1,
+            size: 200,
+          },
+        });
+      }
+      return okJson({ status: 200, response: [] });
+    });
+
+    render(<TaskDashboard user={{ id: 1, email: 'admin@test.com', name: 'Admin User', role: 'ADMIN' }} />);
+
+    expect(await screen.findByText('Admin Review Task')).toBeInTheDocument();
+    expect(screen.getByText('HQ · Engineering')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Admin Review Task'));
+    expect(await screen.findByText('Looking into this')).toBeInTheDocument();
+    expect(screen.getAllByText('Alex Manager').length).toBeGreaterThan(1);
+  });
+
+  test('displays error banner when ApiResponse returns status >= 400 with HTTP 200', async () => {
+    global.fetch.mockImplementation((url) => {
+      if (url.includes('/api/tasks')) {
+        return okJson({ status: 500, message: 'Failed to load tasks from server', response: null });
+      }
+      return okJson({ status: 200, response: [] });
+    });
+
+    render(<TaskDashboard user={{ id: 1, email: 'admin@test.com', name: 'Admin User', role: 'ADMIN' }} />);
+
+    expect(await screen.findByText('Failed to load tasks from server')).toBeInTheDocument();
   });
 });

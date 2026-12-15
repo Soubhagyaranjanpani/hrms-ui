@@ -53,6 +53,7 @@ const PRIORITY_COLORS = { Critical: '#991b1b', High: '#dc2626', Medium: '#d97706
 const PRIORITY_BG     = { Critical: '#fee2e2', High: '#fef2f2', Medium: '#fef3c7', Low: '#dcfce7' };
 
 const STATUS_LABELS = {
+  DRAFT:            'Draft',
   PENDING_APPROVAL: 'Pending Approval',
   IN_PROGRESS:      'In Progress',
   IN_REVIEW:        'In Review',

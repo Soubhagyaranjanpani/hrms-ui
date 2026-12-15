@@ -57,6 +57,7 @@ const PRIORITY_COLORS = { Critical: '#991b1b', High: '#dc2626', Medium: '#d97706
 const PRIORITY_BG     = { Critical: '#fee2e2', High: '#fef2f2', Medium: '#fef3c7', Low: '#dcfce7' };
 
 const STATUS_META = {
+  DRAFT:            { label: 'Draft',            bg: '#f1f5f9', color: '#475569', chartColor: '#94a3b8' },
   PENDING_APPROVAL: { label: 'Pending Approval', bg: '#fef3c7', color: '#92400e', chartColor: '#f59e0b' },
   IN_PROGRESS:      { label: 'In Progress',      bg: '#dbeafe', color: '#1e40af', chartColor: '#2563eb' },
   IN_REVIEW:        { label: 'In Review',        bg: '#fef3c7', color: '#92400e', chartColor: '#d97706' },
@@ -190,11 +191,11 @@ export default function TaskDashboard({ user }) {
       ]);
 
       const taskJson = await safeReadJson(taskRes);
-      if (!taskRes.ok) {
+      if (!taskRes.ok || (typeof taskJson?.status === 'number' && taskJson.status >= 400)) {
         throw new Error(parseApiError(taskRes, taskJson, 'Failed to load tasks'));
       }
 
-      let rawTasks = extractArray(taskJson);
+      let rawTasks = extractArray(taskJson).filter(t => t && typeof t === 'object' && t.id != null);
       let nextBranches = [];
       let nextDepts = [];
       let nextEmps = [];
@@ -205,8 +206,10 @@ export default function TaskDashboard({ user }) {
           branchRes && branchRes.ok ? safeReadJson(branchRes) : Promise.resolve(null),
           deptRes && deptRes.ok ? safeReadJson(deptRes) : Promise.resolve(null),
         ]);
-        nextBranches = bJson ? extractArray(bJson) : [];
-        nextDepts = dJson ? extractArray(dJson) : (empPool?.departments || []);
+        nextBranches = bJson ? extractArray(bJson).filter(b => b && typeof b === 'object' && b.id != null) : [];
+        nextDepts = (dJson ? extractArray(dJson) : (empPool?.departments || [])).filter(
+          d => d && typeof d === 'object' && d.id != null
+        );
         nextEmps = empPool?.rawEmployees || [];
         isPoolLoaded = Boolean(empPool?.loaded);
         setBranches(nextBranches);
@@ -223,7 +226,11 @@ export default function TaskDashboard({ user }) {
           poolLoaded: isPoolLoaded,
         });
         const hydrated = await hydrateMissingSubtasks(preScoped, headers);
-        const hydratedById = new Map(hydrated.map(t => [String(t.id), t]));
+        const hydratedById = new Map(
+          (Array.isArray(hydrated) ? hydrated : [])
+            .filter(t => t && t.id != null)
+            .map(t => [String(t.id), t])
+        );
         rawTasks = rawTasks.map(t => hydratedById.get(String(t.id)) || t);
       }
 
@@ -282,21 +289,23 @@ export default function TaskDashboard({ user }) {
   }, [loadDashboardData]);
 
   // Helpers to resolve branch & department names consistently
-  const resolveBranchName = (t) => {
-    if (t.branchName) return t.branchName;
-    if (typeof t.branch === 'object' && t.branch?.name) return t.branch.name;
-    if (typeof t.branch === 'string' && isNaN(Number(t.branch))) return t.branch;
-    const found = branches.find(b => String(b.id) === String(t.branchId ?? t.branch));
-    return found?.name || 'Unassigned Branch';
-  };
+  const resolveBranchName = useCallback((t) => {
+    if (!t || typeof t !== 'object') return 'Unassigned Branch';
+    if (typeof t.branchName === 'string' && t.branchName.trim()) return t.branchName;
+    if (typeof t.branch === 'object' && typeof t.branch?.name === 'string' && t.branch.name.trim()) return t.branch.name;
+    if (typeof t.branch === 'string' && t.branch.trim() && isNaN(Number(t.branch))) return t.branch;
+    const found = branches.find(b => b && String(b.id) === String(t.branchId ?? t.branch));
+    return (typeof found?.name === 'string' && found.name) || 'Unassigned Branch';
+  }, [branches]);
 
-  const resolveDeptName = (t) => {
-    if (t.departmentName) return t.departmentName;
-    if (typeof t.department === 'object' && t.department?.name) return t.department.name;
-    if (typeof t.department === 'string' && isNaN(Number(t.department))) return t.department;
-    const found = departments.find(d => String(d.id) === String(t.departmentId ?? t.department));
-    return found?.name || 'Unassigned Dept';
-  };
+  const resolveDeptName = useCallback((t) => {
+    if (!t || typeof t !== 'object') return 'Unassigned Dept';
+    if (typeof t.departmentName === 'string' && t.departmentName.trim()) return t.departmentName;
+    if (typeof t.department === 'object' && typeof t.department?.name === 'string' && t.department.name.trim()) return t.department.name;
+    if (typeof t.department === 'string' && t.department.trim() && isNaN(Number(t.department))) return t.department;
+    const found = departments.find(d => d && String(d.id) === String(t.departmentId ?? t.department));
+    return (typeof found?.name === 'string' && found.name) || 'Unassigned Dept';
+  }, [departments]);
 
   const scopedTeamEmployees = useMemo(
     () => (isEmployee ? [] : scopeEmployeesForRole(employees, currentUser, departments, { failClosed: !isAdmin })),
@@ -317,7 +326,9 @@ export default function TaskDashboard({ user }) {
   const branchOptions = useMemo(() => {
     const map = new Map();
     if (!isManager) {
-      branches.forEach(b => map.set(String(b.id), b.name));
+      branches.forEach(b => {
+        if (b?.id != null && b?.name) map.set(String(b.id), b.name);
+      });
     }
     safeTasks.forEach(t => {
       const id = t.branchId ?? (typeof t.branch === 'object' ? t.branch?.id : null);
@@ -332,7 +343,9 @@ export default function TaskDashboard({ user }) {
     const map = new Map();
     if (!isManager) {
       departments.forEach(d => {
-        if (selectedBranch === 'ALL' || String(d.branchId) === String(selectedBranch)) {
+        if (!d || d.id == null || !d.name) return;
+        const dBranchId = d.branchId ?? d.branch?.id;
+        if (selectedBranch === 'ALL' || String(dBranchId) === String(selectedBranch)) {
           map.set(String(d.id), d.name);
         }
       });
@@ -484,7 +497,7 @@ export default function TaskDashboard({ user }) {
         },
       ],
     };
-  }, [safeTasks, branches]);
+  }, [safeTasks, resolveBranchName]);
 
   // Department Performance Comparison (Admin & HR)
   const deptComparisonData = useMemo(() => {
@@ -510,7 +523,7 @@ export default function TaskDashboard({ user }) {
         },
       ],
     };
-  }, [scopedTasks, departments]);
+  }, [scopedTasks, resolveDeptName]);
 
   // Team Member Performance Comparison (Manager)
   const teamMemberComparisonData = useMemo(() => {
@@ -1435,7 +1448,15 @@ export default function TaskDashboard({ user }) {
                       <td>
                         <span className={`tm-cell-date ${overdueFlag ? 'tm-cell-date--overdue' : ''}`}>
                           <FaCalendarAlt size={10} />
-                          {t.dueDate ? new Date(t.dueDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
+                          {(() => {
+                            if (!t.dueDate) return '—';
+                            const d = Array.isArray(t.dueDate)
+                              ? new Date(t.dueDate[0], (t.dueDate[1] || 1) - 1, t.dueDate[2] || 1)
+                              : new Date(t.dueDate);
+                            return Number.isNaN(d.getTime())
+                              ? '—'
+                              : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+                          })()}
                         </span>
                       </td>
                       <td style={{ minWidth: 120 }}>

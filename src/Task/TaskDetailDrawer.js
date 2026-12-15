@@ -18,6 +18,7 @@ import SubmissionsPanel, { SubmitWorkModal, reviewLatest } from './TaskSubmissio
 import { toast } from '../components/Toast';
 
 const STATUS_META = {
+  DRAFT:            { label: 'Draft',            bg: '#f1f5f9', color: '#475569' },
   PENDING_APPROVAL: { label: 'Pending Approval', bg: '#fef3c7', color: '#92400e' },
   IN_PROGRESS:      { label: 'In Progress',      bg: '#dbeafe', color: '#1e40af' },
   IN_REVIEW:        { label: 'In Review',        bg: '#fef3c7', color: '#92400e' },
@@ -422,7 +423,7 @@ export default function TaskDetailDrawer({
                       {(task.comments || []).slice(0, 6).map((c, idx) => (
                         <div key={c.id || idx} style={{ padding: '8px 12px', borderRadius: 8, background: '#f8fafc', border: '1px solid var(--tm-border)', fontSize: 12.5 }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 2 }}>
-                            <strong>{cleanPersonName(c.authorName || c.employeeName || 'User')}</strong>
+                            <strong>{cleanPersonName(c.author || c.authorName || c.employeeName || 'User')}</strong>
                             <span style={{ color: 'var(--tm-text-muted)', fontSize: 11 }}>{fmtDate(c.createdAt)}</span>
                           </div>
                           <div>{c.comment || c.text}</div>
