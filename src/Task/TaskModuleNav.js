@@ -6,7 +6,7 @@ import {
 } from 'react-icons/fa';
 import { getNormalizedRole, TASK_UPDATED_EVENT } from './taskAccess';
 import { getStoredUser } from './taskScope';
-import { fetchAuthorizedTaskSummary } from './taskMetrics';
+import { taskApi } from '../modules/task/api/taskApi';
 import './TaskModule.css';
 
 export default function TaskModuleNav({ user, badgesOverride = null }) {
@@ -26,9 +26,20 @@ export default function TaskModuleNav({ user, badgesOverride = null }) {
   useEffect(() => {
     let active = true;
     const refresh = async () => {
-      const res = await fetchAuthorizedTaskSummary(currentUser);
-      if (active && res?.ok && res.badges) {
-        setBadges(res.badges);
+      try {
+        const s = await taskApi.getDashboardSummary();
+        if (!active || !s) return;
+        setBadges({
+          myTasks: s.totalTasks ?? 0,
+          teamTasks: s.totalTasks ?? 0,
+          subtasks: s.subtasksCount ?? 0,
+          pendingTasks: s.pendingTasks ?? 0,
+          dailySubmissions: s.dailyReports ?? 0,
+          pendingReviews: isEmployee ? 0 : (s.pendingReviewTasks ?? 0) + (s.pendingDailyReports ?? 0),
+          overdueTasks: s.overdueTasks ?? 0,
+        });
+      } catch {
+        // silent fallback if summary endpoint unavailable in isolated tests
       }
     };
     if (!badgesOverride) {

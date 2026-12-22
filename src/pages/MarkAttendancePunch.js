@@ -68,6 +68,7 @@ const MarkAttendancePunch = ({ user, onAttendanceChange }) => {
   const [workMode, setWorkMode] = useState('OFFICE'); // 'OFFICE' | 'WFH' | 'CLIENT'
   const [punchNote, setPunchNote] = useState('');
   const [loading, setLoading] = useState(false);
+  const [checkInEligibility, setCheckInEligibility] = useState(null);
 
   // Punch State
   const [todayRecord, setTodayRecord] = useState(null);
@@ -170,10 +171,27 @@ const MarkAttendancePunch = ({ user, onAttendanceChange }) => {
     }
   }, [user]);
 
+  const loadCheckInEligibility = useCallback(async () => {
+    const token = localStorage.getItem(STORAGE_KEYS.JWT_TOKEN);
+    if (!token || !API_ENDPOINTS.CHECK_IN_ELIGIBILITY) return;
+    try {
+      const res = await axios.get(API_ENDPOINTS.CHECK_IN_ELIGIBILITY, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = res?.data?.data || res?.data;
+      if (data && typeof data.eligible === 'boolean') {
+        setCheckInEligibility(data);
+      }
+    } catch {
+      // Keep default null so offline/local mode continues unaffected
+    }
+  }, []);
+
   useEffect(() => {
     loadTodayPunchState();
     loadRegularizations();
-  }, [loadTodayPunchState, loadRegularizations]);
+    loadCheckInEligibility();
+  }, [loadTodayPunchState, loadRegularizations, loadCheckInEligibility]);
 
   // 3. Realtime Clock Tick
   useEffect(() => {
@@ -323,7 +341,7 @@ const MarkAttendancePunch = ({ user, onAttendanceChange }) => {
 
     // Call backend API if online
     try {
-      await axios.post(
+      const res = await axios.post(
         API_ENDPOINTS.CHECK_IN,
         {
           timestamp: now.toISOString(),
@@ -334,7 +352,19 @@ const MarkAttendancePunch = ({ user, onAttendanceChange }) => {
         },
         getAuthConfig()
       );
+      if (res?.data && String(res.data.status || '').toUpperCase() === 'FAILURE') {
+        toast.error('Check-In Unavailable', res.data.message || 'Check-in is not allowed today.');
+        setLoading(false);
+        return;
+      }
     } catch (err) {
+      const httpStatus = err?.response?.status;
+      const serverMsg = err?.response?.data?.message || err?.response?.data?.error;
+      if (httpStatus && [400, 403, 409, 422].includes(httpStatus)) {
+        toast.error('Check-In Unavailable', serverMsg || 'Check-in is not permitted right now.');
+        setLoading(false);
+        return;
+      }
       console.log('Backend check-in sync notice (proceeding with local verified record):', err.message);
     }
 
@@ -958,6 +988,48 @@ const MarkAttendancePunch = ({ user, onAttendanceChange }) => {
                 />
               </div>
 
+              {/* AVAILABILITY / LEAVE ELIGIBILITY NOTICE */}
+              {!isClockedIn && !isClockedOut && checkInEligibility && checkInEligibility.eligible === false && (
+                <div
+                  role="alert"
+                  style={{
+                    marginBottom: '12px',
+                    padding: '10px 14px',
+                    borderRadius: '10px',
+                    background: '#fef2f2',
+                    border: '1px solid #fecaca',
+                    color: '#991b1b',
+                    fontSize: '13px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
+                >
+                  <FaExclamationTriangle size={14} />
+                  <span>{checkInEligibility.message || 'Check-in is unavailable today.'}</span>
+                </div>
+              )}
+
+              {!isClockedIn && !isClockedOut && checkInEligibility && checkInEligibility.eligible === true && (checkInEligibility.halfDayLeave || checkInEligibility.pendingLeaveWarning) && (
+                <div
+                  style={{
+                    marginBottom: '12px',
+                    padding: '10px 14px',
+                    borderRadius: '10px',
+                    background: '#fffbeb',
+                    border: '1px solid #fde68a',
+                    color: '#92400e',
+                    fontSize: '13px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
+                >
+                  <FaInfoCircle size={14} />
+                  <span>{checkInEligibility.message}</span>
+                </div>
+              )}
+
               {/* PRIMARY ACTION BUTTONS */}
               <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
                 {!isClockedIn && !isClockedOut && (
@@ -965,7 +1037,7 @@ const MarkAttendancePunch = ({ user, onAttendanceChange }) => {
                     type="button"
                     className="punch-btn-clock-in"
                     onClick={handleClockIn}
-                    disabled={loading}
+                    disabled={loading || checkInEligibility?.eligible === false}
                     style={{ flex: 1 }}
                   >
                     <FaSignInAlt size={18} />

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import axios from 'axios';
 import {
   FaClock,
@@ -10,9 +10,14 @@ import {
   FaShieldAlt,
   FaWallet,
   FaUndo,
+  FaClipboardList,
+  FaCheckCircle,
+  FaTimesCircle,
+  FaUserClock,
 } from 'react-icons/fa';
 import { toast, ToastContainer } from '../components/Toast';
 import LoadingSpinner from '../components/LoadingSpinner';
+import WorkdayHubStrip from '../components/WorkdayHubStrip';
 import LeaveManagement from './LeaveManagement';
 import LeavePolicy from './LeavePolicy';
 import LeaveBalanceManager from './LeaveBalanceManager';
@@ -36,8 +41,11 @@ import {
 const LeaveDashboard = ({ user }) => {
   const role = getNormalizedLeaveRole(user);
 
-  const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(role !== 'EMPLOYEE');
   const [refreshing, setRefreshing] = useState(false);
+  const [fetching, setFetching] = useState(false);
+  const employeesRef = useRef([]);
+  const hasLoadedOnceRef = useRef(false);
 
   const [dashboard, setDashboard] = useState({
     myLeaves: [],
@@ -116,18 +124,21 @@ const LeaveDashboard = ({ user }) => {
     setBranches(Array.isArray(br) ? br : []);
     setDepartments(Array.isArray(dept) ? dept : []);
     setHolidays(Array.isArray(hol) ? hol : []);
-    setEmployees(Array.isArray(emps) ? emps : []);
+    const empList = Array.isArray(emps) ? emps : [];
+    employeesRef.current = empList;
+    setEmployees(empList);
     setActivePolicy(pol && typeof pol === 'object' ? pol : null);
   }, []);
 
   const loadRoleDashboard = useCallback(
     async (isRefresh = false) => {
       if (role === 'EMPLOYEE') {
-        setLoading(false);
+        setInitialLoading(false);
         return;
       }
       if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+      else if (hasLoadedOnceRef.current) setFetching(true);
+      else setInitialLoading(true);
 
       try {
         const headers = getLeaveAuthHeaders();
@@ -136,7 +147,7 @@ const LeaveDashboard = ({ user }) => {
         const calEnd = new Date(now.getFullYear(), now.getMonth() + 2, 0);
 
         const selectedEmpObj = filters.employeeId
-          ? employees.find((e) => String(e.id) === String(filters.employeeId))
+          ? employeesRef.current.find((e) => String(e.id) === String(filters.employeeId))
           : null;
         const effectiveSearch = filters.search.trim() || selectedEmpObj?.name || undefined;
 
@@ -170,8 +181,8 @@ const LeaveDashboard = ({ user }) => {
                 page: filters.page,
                 size: filters.size,
                 status: filters.status || undefined,
-                branchId: filters.branchId || undefined,
-                departmentId: filters.departmentId || undefined,
+                branchId: role === 'ADMIN' ? (filters.branchId || undefined) : undefined,
+                departmentId: role === 'ADMIN' ? (filters.departmentId || undefined) : undefined,
                 leaveTypeId: filters.leaveTypeId || undefined,
                 startDate: filters.startDate || undefined,
                 endDate: filters.endDate || undefined,
@@ -179,6 +190,10 @@ const LeaveDashboard = ({ user }) => {
               },
             })
           );
+        }
+
+        if (!hasLoadedOnceRef.current) {
+          await loadReferenceData();
         }
 
         const [dashRes, calRes, attRes, ovRes] = await Promise.all(requests);
@@ -212,17 +227,19 @@ const LeaveDashboard = ({ user }) => {
           });
         }
 
+        hasLoadedOnceRef.current = true;
         if (isRefresh) {
           toast.success('Refreshed', 'Leave dashboard updated');
         }
       } catch (error) {
         toast.error('Error', extractApiErrorMessage(error, 'Failed to load leave dashboard'));
       } finally {
-        setLoading(false);
+        setInitialLoading(false);
+        setFetching(false);
         setRefreshing(false);
       }
     },
-    [role, filters, employees]
+    [role, filters, loadReferenceData]
   );
 
   useEffect(() => {
@@ -233,10 +250,6 @@ const LeaveDashboard = ({ user }) => {
       return prev;
     });
   }, [role]);
-
-  useEffect(() => {
-    loadReferenceData();
-  }, [loadReferenceData]);
 
   useEffect(() => {
     loadRoleDashboard(false);
@@ -273,17 +286,21 @@ const LeaveDashboard = ({ user }) => {
   }, [departments, filters.branchId]);
 
   const scopedEmployeesForFilter = useMemo(() => {
-    if (role === 'MANAGER') {
+    if (role === 'MANAGER' || role === 'HR') {
+      const sourceLeaves =
+        role === 'MANAGER'
+          ? [...(dashboard.teamLeaves || []), ...(dashboard.pendingApprovals || [])]
+          : [...(dashboard.pendingApprovals || []), ...(dashboard.allLeaves || []), ...(overview.items || [])];
       const teamMap = new Map();
-      [...(dashboard.teamLeaves || []), ...(dashboard.pendingApprovals || [])].forEach((l) => {
+      sourceLeaves.forEach((l) => {
         if (l?.employeeId != null) {
           const full = employees.find((e) => String(e.id) === String(l.employeeId));
           teamMap.set(String(l.employeeId), {
             id: l.employeeId,
             name: full?.name || l.employeeName,
-            departmentId: full?.departmentId || null,
+            departmentId: full?.departmentId || l.departmentId || null,
             departmentName: full?.departmentName || l.departmentName || '-',
-            branchId: full?.branchId || null,
+            branchId: full?.branchId || l.branchId || null,
             branchName: full?.branchName || l.branchName || '-',
           });
         }
@@ -295,7 +312,7 @@ const LeaveDashboard = ({ user }) => {
       if (filters.departmentId && String(e.departmentId ?? e.department?.id ?? '') !== String(filters.departmentId)) return false;
       return true;
     });
-  }, [role, employees, dashboard.teamLeaves, dashboard.pendingApprovals, filters.branchId, filters.departmentId]);
+  }, [role, employees, dashboard.teamLeaves, dashboard.pendingApprovals, dashboard.allLeaves, overview.items, filters.branchId, filters.departmentId]);
 
   const filteredOverviewItems = useMemo(() => {
     if (!filters.employeeId) return overview.items;
@@ -380,7 +397,7 @@ const LeaveDashboard = ({ user }) => {
     });
   };
 
-  if (loading && !dashboard.stats && overview.items.length === 0) {
+  if (initialLoading) {
     return <LoadingSpinner message="Loading leave dashboard..." />;
   }
 
@@ -412,6 +429,8 @@ const LeaveDashboard = ({ user }) => {
     <>
       <ToastContainer />
       <div className="emp-root">
+        <WorkdayHubStrip activeModule="leave" />
+
         {/* Compact Header */}
         <div className="emp-header" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '14px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
@@ -427,17 +446,28 @@ const LeaveDashboard = ({ user }) => {
                 border: '1px solid #fbcfe8',
               }}
             >
-              {role === 'ADMIN' ? 'Admin · Read-Only' : role === 'HR' ? 'HR Scope' : 'Manager Team'}
+              {role === 'ADMIN'
+                ? 'Admin · Read-Only'
+                : role === 'HR'
+                ? `HR Branch Scope${scopedEmployeesForFilter[0]?.branchName && scopedEmployeesForFilter[0].branchName !== '-' ? ` · ${scopedEmployeesForFilter[0].branchName}` : ''}`
+                : 'Manager Team'}
             </span>
           </div>
-          <button
-            type="button"
-            className="refresh-btn"
-            onClick={() => loadRoleDashboard(true)}
-            disabled={refreshing}
-          >
-            <FaSync size={12} /> {refreshing ? 'Refreshing...' : 'Refresh'}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            {fetching && (
+              <span style={{ fontSize: '12px', color: '#9d174d', fontWeight: 600 }}>
+                Updating...
+              </span>
+            )}
+            <button
+              type="button"
+              className="refresh-btn"
+              onClick={() => loadRoleDashboard(true)}
+              disabled={refreshing}
+            >
+              <FaSync size={12} /> {refreshing ? 'Refreshing...' : 'Refresh'}
+            </button>
+          </div>
         </div>
 
         {/* Compact Filter Bar */}
@@ -453,7 +483,7 @@ const LeaveDashboard = ({ user }) => {
               alignItems: 'center',
             }}
           >
-            {(role === 'ADMIN' || role === 'HR') && (
+            {role === 'ADMIN' && (
               <select
                 className="filter-select"
                 aria-label="Filter by branch"
@@ -470,7 +500,7 @@ const LeaveDashboard = ({ user }) => {
                 ))}
               </select>
             )}
-            {(role === 'ADMIN' || role === 'HR') && (
+            {role === 'ADMIN' && (
               <select
                 className="filter-select"
                 aria-label="Filter by department"
@@ -546,46 +576,189 @@ const LeaveDashboard = ({ user }) => {
           </div>
         </div>
 
-        {/* Summary Cards: 5 equal-sized cards */}
-        {summaryStats && (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-              gap: '12px',
-              marginBottom: '16px',
-            }}
-          >
-            <div className="stat-card" style={{ padding: '13px', textAlign: 'center', borderTop: '3px solid #9d174d' }}>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>TOTAL REQUESTS</div>
-              <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '4px', color: '#0f172a' }}>{summaryStats.total ?? 0}</div>
+        {/* Production-Level KPI Summary Cards */}
+        {summaryStats && (() => {
+          const totalCount = Number(summaryStats.total ?? 0);
+          const pct = (val) => (totalCount > 0 ? Math.min(100, Math.round((Number(val || 0) / totalCount) * 100)) : 0);
+          const kpiCards = [
+            {
+              key: '',
+              label: 'TOTAL REQUESTS',
+              sub: 'All requests in scope',
+              value: totalCount,
+              accent: '#9d174d',
+              softBg: '#fdf2f8',
+              icon: <FaClipboardList size={16} />,
+              share: 100,
+            },
+            {
+              key: 'PENDING',
+              label: 'PENDING MANAGER',
+              sub: 'Awaiting Step 1 review',
+              value: Number(summaryStats.pendingManager ?? 0),
+              accent: '#d97706',
+              softBg: '#fffbeb',
+              icon: <FaUserClock size={16} />,
+              share: pct(summaryStats.pendingManager),
+            },
+            {
+              key: 'PENDING_L2',
+              label: 'PENDING HR',
+              sub: 'Awaiting HR final approval',
+              value: Number(summaryStats.pendingHr ?? 0),
+              accent: '#2563eb',
+              softBg: '#eff6ff',
+              icon: <FaClock size={16} />,
+              share: pct(summaryStats.pendingHr),
+            },
+            {
+              key: 'APPROVED',
+              label: 'APPROVED',
+              sub: 'Completed requests',
+              value: Number(summaryStats.approved ?? 0),
+              accent: '#059669',
+              softBg: '#ecfdf5',
+              icon: <FaCheckCircle size={16} />,
+              share: pct(summaryStats.approved),
+            },
+            {
+              key: 'REJECTED',
+              label: 'REJECTED',
+              sub: 'Declined requests',
+              value: Number(summaryStats.rejected ?? 0),
+              accent: '#dc2626',
+              softBg: '#fef2f2',
+              icon: <FaTimesCircle size={16} />,
+              share: pct(summaryStats.rejected),
+            },
+          ];
+
+          return (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))',
+                gap: '14px',
+                marginBottom: '18px',
+              }}
+            >
+              {kpiCards.map((card) => {
+                const isActive = filters.status === card.key && card.key !== '';
+                return (
+                  <button
+                    key={card.label}
+                    type="button"
+                    onClick={() => {
+                      setFilters((f) => ({
+                        ...f,
+                        status: f.status === card.key ? '' : card.key,
+                        page: 1,
+                      }));
+                    }}
+                    style={{
+                      background: '#ffffff',
+                      border: isActive ? `1.5px solid ${card.accent}` : '1px solid #e2e8f0',
+                      borderRadius: '14px',
+                      padding: '16px 16px 14px',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      boxShadow: isActive
+                        ? `0 6px 18px ${card.accent}22`
+                        : '0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.03)',
+                      transition: 'transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px', width: '100%' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            letterSpacing: '0.05em',
+                            color: '#64748b',
+                            textTransform: 'uppercase',
+                          }}
+                        >
+                          {card.label}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: '28px',
+                            fontWeight: 800,
+                            lineHeight: 1.15,
+                            marginTop: '6px',
+                            color: card.key === '' ? '#0f172a' : card.accent,
+                            fontVariantNumeric: 'tabular-nums',
+                          }}
+                        >
+                          {card.value}
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          width: '38px',
+                          height: '38px',
+                          borderRadius: '10px',
+                          background: card.softBg,
+                          color: card.accent,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {card.icon}
+                      </div>
+                    </div>
+
+                    <div style={{ width: '100%' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          fontSize: '11.5px',
+                          color: '#64748b',
+                          marginBottom: '6px',
+                        }}
+                      >
+                        <span>{card.sub}</span>
+                        {card.key !== '' && (
+                          <span style={{ fontWeight: 700, color: card.accent, fontVariantNumeric: 'tabular-nums' }}>
+                            {card.share}%
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        style={{
+                          width: '100%',
+                          height: '5px',
+                          borderRadius: '999px',
+                          background: '#f1f5f9',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: `${totalCount > 0 ? card.share : 0}%`,
+                            height: '100%',
+                            borderRadius: '999px',
+                            background: card.accent,
+                            transition: 'width 0.3s ease',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
-            <div className="stat-card" style={{ padding: '13px', textAlign: 'center', borderTop: '3px solid #d97706' }}>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>PENDING MANAGER</div>
-              <div style={{ fontSize: '24px', fontWeight: 800, color: '#d97706', marginTop: '4px' }}>
-                {summaryStats.pendingManager ?? 0}
-              </div>
-            </div>
-            <div className="stat-card" style={{ padding: '13px', textAlign: 'center', borderTop: '3px solid #2563eb' }}>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>PENDING HR</div>
-              <div style={{ fontSize: '24px', fontWeight: 800, color: '#2563eb', marginTop: '4px' }}>
-                {summaryStats.pendingHr ?? 0}
-              </div>
-            </div>
-            <div className="stat-card" style={{ padding: '13px', textAlign: 'center', borderTop: '3px solid #10b981' }}>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>APPROVED</div>
-              <div style={{ fontSize: '24px', fontWeight: 800, color: '#10b981', marginTop: '4px' }}>
-                {summaryStats.approved ?? 0}
-              </div>
-            </div>
-            <div className="stat-card" style={{ padding: '13px', textAlign: 'center', borderTop: '3px solid #ef4444' }}>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>REJECTED</div>
-              <div style={{ fontSize: '24px', fontWeight: 800, color: '#ef4444', marginTop: '4px' }}>
-                {summaryStats.rejected ?? 0}
-              </div>
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Compact Unassigned Approver Warning */}
         {missingCount > 0 && (
@@ -714,11 +887,14 @@ const LeaveDashboard = ({ user }) => {
 
           return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div className="emp-table-card">
-                <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)' }}>
+              <div className="emp-table-card" style={{ borderRadius: '14px', overflow: 'hidden' }}>
+                <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <h2 style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>
                     {role === 'MANAGER' ? 'Pending Manager Approvals' : 'Pending HR Approvals'}
                   </h2>
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: '#9d174d', background: '#fdf2f8', padding: '2px 10px', borderRadius: '999px' }}>
+                    {filteredPending.length}
+                  </span>
                 </div>
                 <ScopedLeaveTable
                   leaves={filteredPending}
@@ -731,11 +907,14 @@ const LeaveDashboard = ({ user }) => {
               </div>
 
               {role === 'HR' && otherHrPendingLeaves.length > 0 && (
-                <div className="emp-table-card">
-                  <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)' }}>
+                <div className="emp-table-card" style={{ borderRadius: '14px', overflow: 'hidden' }}>
+                  <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <h2 style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>
                       Pending HR — Assigned to Another HR Reviewer
                     </h2>
+                    <span style={{ fontSize: '12px', fontWeight: 700, color: '#1d4ed8', background: '#eff6ff', padding: '2px 10px', borderRadius: '999px' }}>
+                      {otherHrPendingLeaves.length}
+                    </span>
                   </div>
                   <ScopedLeaveTable
                     leaves={otherHrPendingLeaves}
@@ -747,11 +926,14 @@ const LeaveDashboard = ({ user }) => {
               )}
 
               {role === 'HR' && awaitingManagerLeaves.length > 0 && (
-                <div className="emp-table-card">
-                  <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)' }}>
+                <div className="emp-table-card" style={{ borderRadius: '14px', overflow: 'hidden' }}>
+                  <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <h2 style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>
                       Awaiting Manager Approval (Step 1)
                     </h2>
+                    <span style={{ fontSize: '12px', fontWeight: 700, color: '#b45309', background: '#fffbeb', padding: '2px 10px', borderRadius: '999px' }}>
+                      {awaitingManagerLeaves.length}
+                    </span>
                   </div>
                   <ScopedLeaveTable
                     leaves={awaitingManagerLeaves}

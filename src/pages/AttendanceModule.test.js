@@ -329,22 +329,18 @@ describe('Enterprise Attendance Integration & Zero-Dummy Verification', () => {
     const { container } = render(<AttendanceDashboard user={testUser} />);
 
     await waitFor(() => {
-      expect(screen.getByText(/No shift assigned for today/i)).toBeInTheDocument();
       expect(screen.getByText(/Not Assigned/i)).toBeInTheDocument();
       expect(screen.getAllByText('14').length).toBeGreaterThanOrEqual(1);
       expect(screen.getByTestId('attendance-doughnut-chart')).toBeInTheDocument();
     });
 
-    // Calendar & Breakdown start collapsed; clicking Attendance Calendar toggle button opens both panels
-    const dashCalToggle = screen.getByRole('button', { name: /Attendance Calendar/i });
-    expect(dashCalToggle).toHaveAttribute('aria-expanded', 'false');
-    expect(container.querySelectorAll('.ad-panel').length).toBe(0);
+    // Full-width Attendance Calendar renders directly with Calendar View / List View toggle
+    expect(screen.getByRole('heading', { name: /Attendance Calendar/i })).toBeInTheDocument();
+    const listViewBtn = screen.getByRole('button', { name: /List View/i });
     await act(async () => {
-      fireEvent.click(dashCalToggle);
+      fireEvent.click(listViewBtn);
     });
-    expect(dashCalToggle).toHaveAttribute('aria-expanded', 'true');
-    expect(container.querySelectorAll('.ad-panel').length).toBe(2);
-    expect(screen.getByTestId('attendance-bar-chart')).toBeInTheDocument();
+    expect(listViewBtn).toHaveClass('is-active');
   });
 
   test('MyAttendance paginates strictly 5 rows per page, excludes PENDING future rows, shows shift badge & computes full-month working days', async () => {
@@ -582,7 +578,7 @@ describe('Enterprise Attendance Integration & Zero-Dummy Verification', () => {
     });
   });
 
-  test('AttendancePolicy restricts modifications to Admin, grants HR read-only view, and denies Employee', async () => {
+  test('AttendancePolicy grants full edit access to Admin and HR, and denies Employee', async () => {
     const activePolicyPayload = {
       id: 10,
       name: 'Standard Shift Policy',
@@ -635,15 +631,15 @@ describe('Enterprise Attendance Integration & Zero-Dummy Verification', () => {
       });
       unmountEmp();
 
-      // 2. HR -> Read-Only View (cannot create or edit)
+      // 2. HR -> Full Edit Access (can create and edit)
       localStorage.setItem('role', 'Hr');
       const { unmount: unmountHr } = render(<AttendancePolicy user={{ ...testUser, roleName: 'Hr' }} />);
       await waitFor(() => {
         expect(screen.getByText(/Standard Shift Policy/i)).toBeInTheDocument();
-        expect(screen.getByText(/HR Read-Only Mode/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Edit Active Policy/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /New Policy/i })).toBeInTheDocument();
       });
-      expect(screen.queryByRole('button', { name: /Edit Active Policy/i })).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /New Policy/i })).not.toBeInTheDocument();
+      expect(screen.queryByText(/HR Read-Only Mode/i)).not.toBeInTheDocument();
       unmountHr();
 
       // 3. Admin -> Full Edit & Backend Sync
@@ -1326,7 +1322,7 @@ describe('Enterprise Attendance Integration & Zero-Dummy Verification', () => {
     localStorage.setItem('role', 'Admin');
     render(<AttendanceDashboard user={{ ...testUser, roleName: 'Admin' }} />);
 
-    const teamBtn = await screen.findByRole('button', { name: /View Team Attendance/i });
+    const teamBtn = await screen.findByRole('tab', { name: /Team Attendance/i });
     await act(async () => {
       fireEvent.click(teamBtn);
     });

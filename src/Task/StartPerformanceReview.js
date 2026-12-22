@@ -107,7 +107,7 @@ const StartPerformanceReview = ({ user }) => {
   const navigate = useNavigate();
   const currentUser = user || getStoredUser();
   const userRole = getNormalizedRole(currentUser);
-  const canStartReview = ['Admin', 'Hr', 'Manager'].includes(userRole);
+  const canStartReview = ['Admin', 'Manager'].includes(userRole);
   const isManagerOrHR = userRole === 'Manager' || userRole === 'Hr';
 
   const [loading, setLoading] = useState(false);
@@ -643,6 +643,8 @@ const StartPerformanceReview = ({ user }) => {
         achievedGoals: parseInt(formData.achievedGoals, 10),
         improvementPercent: formData.improvementPercent || null,
         reviewCycle: buildReviewCycle(formData.fromDate, formData.toDate),
+        evaluationPeriodStart: formData.fromDate || null,
+        evaluationPeriodEnd: formData.toDate || null,
       };
 
       const response = await fetch(API_ENDPOINTS.GET_PERFORMANCE, {

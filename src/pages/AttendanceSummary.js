@@ -18,6 +18,7 @@ import {
 import { Doughnut, Bar } from 'react-chartjs-2';
 import { API_ENDPOINTS, STORAGE_KEYS } from '../config/api.config';
 import { toast, ToastContainer } from '../components/Toast';
+import './attendance/styles/attendance.css';
 import {
   filterBackendRecordsForCurrentEmployee,
   format12Hour,
@@ -288,11 +289,13 @@ const AttendanceSummary = ({ user }) => {
 
   const normalizeStatus = (status, checkIn, isApproved) => {
     const s = String(status || '').toUpperCase().trim();
+    if (s === 'APPROVED' || s === 'REGULARIZED' || s === 'APPROVED_PRESENT' || isApproved === true || isApproved === 1) {
+      if (s === 'HALF_DAY' || s === 'APPROVED_HALF_DAY') return 'HALF_DAY';
+      if (s === 'LEAVE' || s === 'APPROVED_LEAVE') return 'LEAVE';
+      return 'PRESENT';
+    }
     if (s === 'PRESENT' || s === 'HALF_DAY' || s === 'LEAVE' || s === 'ABSENT' || s === 'WEEKEND' || s === 'HOLIDAY') {
       return s;
-    }
-    if (s === 'APPROVED' || s === 'REGULARIZED' || s === 'APPROVED_PRESENT' || isApproved === true || isApproved === 1) {
-      return 'PRESENT';
     }
     if (s === 'APPROVED_LEAVE') return 'LEAVE';
     if (s === 'APPROVED_HALF_DAY') return 'HALF_DAY';
@@ -426,6 +429,7 @@ const AttendanceSummary = ({ user }) => {
             checkIn,
             checkOut,
             status,
+            onSite: Boolean(r.onSite ?? existing.onSite),
             workingHours: r.workingHours !== undefined ? Number(r.workingHours) : (r.hours !== undefined ? Number(r.hours) : (existing.workingHours ?? 0))
           };
         });
@@ -472,11 +476,13 @@ const AttendanceSummary = ({ user }) => {
     window.addEventListener('hrms_attendance_updated', handleSync);
     window.addEventListener('hrms_leave_updated', handleSync);
     window.addEventListener('hrms_active_policy_updated', handleSync);
+    window.addEventListener('hrms_client_verification_updated', handleSync);
 
     return () => {
       window.removeEventListener('hrms_attendance_updated', handleSync);
       window.removeEventListener('hrms_leave_updated', handleSync);
       window.removeEventListener('hrms_active_policy_updated', handleSync);
+      window.removeEventListener('hrms_client_verification_updated', handleSync);
     };
   }, [fetchSummaryAndCalendar]);
 
@@ -675,19 +681,57 @@ const AttendanceSummary = ({ user }) => {
     for (let day = 1; day <= daysInMonth; day++) {
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       const isToday = dateStr === today;
-      const statusClass = getDateStatusClass(dateStr);
-      const tooltip = getStatusTooltip(dateStr);
+      const record = getAttendanceForDate(dateStr);
+      const isClientSite = Boolean(record?.onSite);
+      const statusClass = isClientSite ? 'calendar-day-present' : getDateStatusClass(dateStr);
+      const tooltip = isClientSite
+        ? `PRESENT (Client Site Approved${record?.clientName ? `: ${record.clientName}` : ''})`
+        : getStatusTooltip(dateStr);
       const isFuture = isFutureDate(dateStr);
+      const dayStatusKey = isClientSite
+        ? 'PRESENT'
+        : String(record?.status || (statusClass.includes('present') ? 'PRESENT' : statusClass.includes('absent') ? 'ABSENT' : statusClass.includes('halfday') ? 'HALF_DAY' : statusClass.includes('leave') ? 'LEAVE' : statusClass.includes('holiday') ? 'HOLIDAY' : statusClass.includes('weekend') ? 'WEEKEND' : '')).toUpperCase();
+      const isLiveOnDuty = Boolean(isToday && record?.checkIn && !record?.checkOut && !isClientSite);
+      const isEarlyCheckout = Boolean(!isClientSite && record?.isEarlyExit && record?.checkOut);
+      const effectiveStatusClass = isLiveOnDuty
+        ? 'calendar-day-onduty'
+        : (isEarlyCheckout && statusClass === 'calendar-day-present' ? 'calendar-day-halfday' : statusClass);
+      const dayTagMap = {
+        PRESENT: isClientSite
+          ? { text: 'Client Site', cls: 'present' }
+          : isLiveOnDuty
+            ? { text: 'On Duty', cls: 'on_duty' }
+            : isEarlyCheckout
+              ? { text: 'Early Exit', cls: 'half_day' }
+              : { text: 'Present', cls: 'present' },
+        ABSENT: { text: 'Absent', cls: 'absent' },
+        HALF_DAY: { text: isEarlyCheckout ? 'Early Exit' : 'Half Day', cls: 'half_day' },
+        LEAVE: { text: 'Leave', cls: 'leave' },
+        HOLIDAY: { text: 'Holiday', cls: 'holiday' },
+        WEEKEND: { text: 'Off', cls: 'weekend' },
+      };
+      const dayTag = isLiveOnDuty
+        ? { text: 'On Duty', cls: 'on_duty' }
+        : (dayTagMap[dayStatusKey] || null);
 
       days.push(
         <div
           key={day}
-          className={`calendar-day ${statusClass} ${isToday ? 'calendar-day-today' : ''} ${isFuture && !statusClass ? 'calendar-day-future' : ''}`}
-          style={{ '--i': day }}
+          className={`calendar-day ${effectiveStatusClass} ${isToday ? 'calendar-day-today' : ''} ${isFuture && !effectiveStatusClass ? 'calendar-day-future' : ''}`}
+          style={{
+            '--i': day,
+            ...(isClientSite ? { background: '#dcfce7', borderColor: '#86efac', color: '#15803d' } : {}),
+          }}
           title={tooltip}
         >
           <span className="calendar-day-number">{day}</span>
-          {statusClass && <span className="calendar-day-indicator"></span>}
+          {dayTag ? (
+            <span className={`att-day-tag ${dayTag.cls}`}>
+              {dayTag.text}
+            </span>
+          ) : (
+            statusClass && <span className="calendar-day-indicator"></span>
+          )}
         </div>
       );
     }
@@ -788,10 +832,28 @@ const AttendanceSummary = ({ user }) => {
       label: 'Present Days',
       color: '#15803d',
       value: workingStats.presentDays,
-      note: `${workingStats.elapsedWorkingDays > 0 ? `${attendanceRate}% elapsed` : 'N/A'} · ${formatHours(workingStats.totalWorkingHours)}h`
+      note: (() => {
+        const csCount = (monthlyRecords || []).filter(
+          (r) => r && r.onSite && String(r.status || '').toUpperCase() === 'PRESENT'
+        ).length;
+        const base = `${workingStats.elapsedWorkingDays > 0 ? `${attendanceRate}% elapsed` : 'N/A'} · ${formatHours(workingStats.totalWorkingHours)}h`;
+        return csCount > 0 ? `Incl. ${csCount} client site · ${base}` : base;
+      })()
     },
-    { icon: <FaTimesCircle size={11} />, label: 'Absent Days', color: '#dc2626', value: workingStats.absentDays, note: 'Excludes future & off days' },
-    { icon: <FaClock size={11} />, label: 'Half Days', color: '#d97706', value: workingStats.halfDays, note: 'Partial attendance' },
+    {
+      icon: <FaTimesCircle size={11} />,
+      label: 'Absent Days',
+      color: '#dc2626',
+      value: workingStats.absentDays,
+      note: 'Excludes half days, future & off days'
+    },
+    {
+      icon: <FaClock size={11} />,
+      label: 'Half Days',
+      color: '#d97706',
+      value: workingStats.halfDays,
+      note: 'Partial attendance (not absent)'
+    },
     { icon: <FaUmbrellaBeach size={11} />, label: 'Leave Days', color: '#1d4ed8', value: workingStats.leaveDays, note: 'Approved leaves' },
     { icon: <FaCalendarCheck size={11} />, label: 'Weekly Offs', color: '#475569', value: workingStats.weeklyOffsCount ?? 0, note: 'Policy / Roster schedule' },
     { icon: <FaCalendarAlt size={11} />, label: 'Holidays', color: '#6d28d9', value: workingStats.holidaysCount ?? 0, note: 'Company holidays' },
@@ -1081,11 +1143,13 @@ const AttendanceSummary = ({ user }) => {
                       <h3 className="as-h3">Attendance calendar — {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}</h3>
                     </div>
 
+                    <div className="att-cal-card" style={{ padding: 0, border: 'none', boxShadow: 'none' }}>
                     <div className="calendar-grid as-cal-grid-anim" key={`cal-${year}-${month}`}>
                       {weekDays.map(day => (
                         <div key={day} className="calendar-weekday" style={{ fontSize: '13px', padding: '8px' }}>{day}</div>
                       ))}
                       {renderCalendar()}
+                    </div>
                     </div>
 
                     {/* Legend */}

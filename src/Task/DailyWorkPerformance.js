@@ -423,10 +423,27 @@ export default function DailyWorkPerformance({ submissions = [], monthValue, onM
       </div>
 
       {/* Footer Note */}
-      <div className="dw-footer-note">
-        <FaInfoCircle size={11} />
-        <span>Average rating and performance score are computed from approved, rated submissions only.</span>
-      </div>
+      {stats.total === 0 ? (
+        <div
+          style={{
+            marginTop: 12,
+            padding: '10px 14px',
+            borderRadius: 8,
+            border: '1px dashed #cbd5e1',
+            background: '#f8fafc',
+            color: '#475569',
+            fontSize: 12.5,
+            textAlign: 'center',
+          }}
+        >
+          No performance data available
+        </div>
+      ) : (
+        <div className="dw-footer-note">
+          <FaInfoCircle size={11} />
+          <span>Average rating and performance score are computed from approved, rated submissions only.</span>
+        </div>
+      )}
     </div>
   );
 }

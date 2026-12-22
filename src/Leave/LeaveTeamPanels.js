@@ -277,24 +277,144 @@ export const ScopedLeaveTable = ({
   onOpenAction,
   disablePagination = false,
   pageSize = 5,
+  showFilters = true,
   emptyTitle = 'No leave requests found',
   emptySubtitle = 'No records match the current filters',
 }) => {
   const [page, setPage] = useState(1);
   const [selectedLeave, setSelectedLeave] = useState(null);
+  const [branchFilter, setBranchFilter] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState('');
+  const [employeeFilter, setEmployeeFilter] = useState('');
 
   useEffect(() => {
     setPage(1);
+  }, [leaves, branchFilter, departmentFilter, employeeFilter]);
+
+  const branchOptions = useMemo(() => {
+    const set = new Set();
+    leaves.forEach((l) => {
+      if (l?.branchName) set.add(String(l.branchName));
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [leaves]);
 
-  const totalPages = Math.max(1, Math.ceil(leaves.length / pageSize));
+  const departmentOptions = useMemo(() => {
+    const set = new Set();
+    leaves.forEach((l) => {
+      if (branchFilter && String(l?.branchName || '') !== branchFilter) return;
+      if (l?.departmentName) set.add(String(l.departmentName));
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [leaves, branchFilter]);
+
+  const employeeOptions = useMemo(() => {
+    const set = new Set();
+    leaves.forEach((l) => {
+      if (branchFilter && String(l?.branchName || '') !== branchFilter) return;
+      if (departmentFilter && String(l?.departmentName || '') !== departmentFilter) return;
+      if (l?.employeeName) set.add(String(l.employeeName));
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [leaves, branchFilter, departmentFilter]);
+
+  const filteredLeaves = useMemo(() => {
+    return leaves.filter((l) => {
+      if (branchFilter && String(l?.branchName || '') !== branchFilter) return false;
+      if (departmentFilter && String(l?.departmentName || '') !== departmentFilter) return false;
+      if (employeeFilter && String(l?.employeeName || '') !== employeeFilter) return false;
+      return true;
+    });
+  }, [leaves, branchFilter, departmentFilter, employeeFilter]);
+
+  const hasActiveFilters = Boolean(branchFilter || departmentFilter || employeeFilter);
+  const totalPages = Math.max(1, Math.ceil(filteredLeaves.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const visibleLeaves = disablePagination
-    ? leaves
-    : leaves.slice((safePage - 1) * pageSize, safePage * pageSize);
+    ? filteredLeaves
+    : filteredLeaves.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   return (
     <>
+      {showFilters && showOrgCols && (leaves.length > 1 || hasActiveFilters) && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '8px',
+            padding: '10px 16px',
+            borderBottom: '1px solid #f1f5f9',
+            background: '#f8fafc',
+          }}
+        >
+          <select
+            className="filter-select"
+            aria-label="Filter table by branch"
+            value={branchFilter}
+            onChange={(e) => {
+              setBranchFilter(e.target.value);
+              setDepartmentFilter('');
+              setEmployeeFilter('');
+            }}
+            style={{ width: 'auto', minWidth: '140px', height: '34px', fontSize: '12px' }}
+          >
+            <option value="">All Branches</option>
+            {branchOptions.map((b) => (
+              <option key={b} value={b}>{b}</option>
+            ))}
+          </select>
+
+          <select
+            className="filter-select"
+            aria-label="Filter table by department"
+            value={departmentFilter}
+            onChange={(e) => {
+              setDepartmentFilter(e.target.value);
+              setEmployeeFilter('');
+            }}
+            style={{ width: 'auto', minWidth: '150px', height: '34px', fontSize: '12px' }}
+          >
+            <option value="">All Departments</option>
+            {departmentOptions.map((d) => (
+              <option key={d} value={d}>{d}</option>
+            ))}
+          </select>
+
+          <select
+            className="filter-select"
+            aria-label="Filter table by employee"
+            value={employeeFilter}
+            onChange={(e) => setEmployeeFilter(e.target.value)}
+            style={{ width: 'auto', minWidth: '160px', height: '34px', fontSize: '12px' }}
+          >
+            <option value="">All Employees</option>
+            {employeeOptions.map((emp) => (
+              <option key={emp} value={emp}>{emp}</option>
+            ))}
+          </select>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="calendar-nav-btn"
+              onClick={() => {
+                setBranchFilter('');
+                setDepartmentFilter('');
+                setEmployeeFilter('');
+              }}
+              style={{ height: '34px', padding: '0 10px', fontSize: '12px', fontWeight: 700, color: '#9d174d' }}
+            >
+              Reset
+            </button>
+          )}
+
+          <span style={{ marginLeft: 'auto', fontSize: '11.5px', color: '#64748b', fontWeight: 600 }}>
+            {filteredLeaves.length} record{filteredLeaves.length === 1 ? '' : 's'}
+          </span>
+        </div>
+      )}
+
       <div className="emp-table-wrap">
         <table className="emp-table">
           <thead>
@@ -408,10 +528,10 @@ export const ScopedLeaveTable = ({
         </table>
       </div>
 
-      {!disablePagination && leaves.length > pageSize && (
+      {!disablePagination && filteredLeaves.length > pageSize && (
         <div className="emp-pagination" style={{ padding: '10px 16px' }}>
           <span className="emp-page-info">
-            Showing {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, leaves.length)} of {leaves.length} (Page {safePage} of {totalPages})
+            Showing {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, filteredLeaves.length)} of {filteredLeaves.length} (Page {safePage} of {totalPages})
           </span>
           <div className="emp-page-controls">
             <button
@@ -770,60 +890,85 @@ export const TeamCalendarAndOverlaps = ({
   const pagedDetailRows = selectedDayDetails.rows.slice((safeDetailPage - 1) * DETAIL_PAGE_SIZE, safeDetailPage * DETAIL_PAGE_SIZE);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-      <div className="attendance-table-card" style={{ overflow: 'visible', padding: 0 }}>
-        {/* Clean Monthly Header */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+      <div
+        className="attendance-table-card"
+        style={{
+          overflow: 'hidden',
+          padding: 0,
+          borderRadius: '16px',
+          border: '1px solid #e2e8f0',
+          boxShadow: '0 1px 3px rgba(15,23,42,0.04), 0 6px 20px rgba(15,23,42,0.03)',
+          background: '#ffffff',
+        }}
+      >
+        {/* Production-Level Calendar Header */}
         <div
           style={{
-            padding: '14px 18px',
-            borderBottom: '1px solid var(--border-light)',
+            padding: '16px 20px',
+            borderBottom: '1px solid #e2e8f0',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
             flexWrap: 'wrap',
-            gap: '10px',
+            gap: '12px',
+            background: '#ffffff',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: '#0f172a' }}>{title}</h3>
-            <span style={{ fontSize: '12px', fontWeight: 700, color: '#9d174d', background: '#fdf2f8', padding: '3px 10px', borderRadius: '999px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <h3 style={{ fontSize: '16px', fontWeight: 700, margin: 0, color: '#0f172a' }}>{title}</h3>
+            <span
+              style={{
+                fontSize: '12px',
+                fontWeight: 700,
+                color: '#9d174d',
+                background: '#fdf2f8',
+                border: '1px solid #fbcfe8',
+                padding: '3px 11px',
+                borderRadius: '999px',
+              }}
+            >
               {currentMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
             </span>
           </div>
-          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="calendar-nav-btn"
-              onClick={() => setCurrentMonth(new Date(year, month - 1, 1))}
-              title="Previous Month"
-            >
-              <FaChevronLeft size={11} /> Previous
-            </button>
-            <button
-              type="button"
-              className="calendar-nav-btn"
-              onClick={() => {
-                const now = new Date();
-                setCurrentMonth(new Date(now.getFullYear(), now.getMonth(), 1));
-                setSelectedDate(getTodayYMD());
-              }}
-              style={{ fontWeight: 700, color: '#9d174d' }}
-            >
-              Today
-            </button>
-            <button
-              type="button"
-              className="calendar-nav-btn"
-              onClick={() => setCurrentMonth(new Date(year, month + 1, 1))}
-              title="Next Month"
-            >
-              Next <FaChevronRight size={11} />
-            </button>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#f8fafc', padding: '3px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+              <button
+                type="button"
+                className="calendar-nav-btn"
+                onClick={() => setCurrentMonth(new Date(year, month - 1, 1))}
+                title="Previous Month"
+                style={{ border: 'none', background: 'transparent', padding: '5px 10px', fontSize: '12px', fontWeight: 600 }}
+              >
+                <FaChevronLeft size={10} /> Previous
+              </button>
+              <button
+                type="button"
+                className="calendar-nav-btn"
+                onClick={() => {
+                  const now = new Date();
+                  setCurrentMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+                  setSelectedDate(getTodayYMD());
+                }}
+                style={{ border: 'none', background: '#fff', color: '#9d174d', fontWeight: 700, padding: '5px 11px', borderRadius: '7px', fontSize: '12px', boxShadow: '0 1px 2px rgba(15,23,42,0.06)' }}
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                className="calendar-nav-btn"
+                onClick={() => setCurrentMonth(new Date(year, month + 1, 1))}
+                title="Next Month"
+                style={{ border: 'none', background: 'transparent', padding: '5px 10px', fontSize: '12px', fontWeight: 600 }}
+              >
+                Next <FaChevronRight size={10} />
+              </button>
+            </div>
             <select
               value={rangeMode}
               onChange={(e) => setRangeMode(e.target.value)}
               className="filter-select"
-              style={{ fontSize: '12px', width: 'auto' }}
+              style={{ fontSize: '12px', width: 'auto', height: '34px', padding: '0 10px' }}
             >
               <option value="date">Selected Date</option>
               <option value="week">Selected Week</option>
@@ -837,37 +982,72 @@ export const TeamCalendarAndOverlaps = ({
                 const d = new Date(`${e.target.value}T00:00:00`);
                 setCurrentMonth(new Date(d.getFullYear(), d.getMonth(), 1));
               }}
-              style={{ padding: '5px 8px', borderRadius: '8px', border: '1px solid var(--border-light)', fontSize: '12px' }}
+              style={{ height: '34px', padding: '0 10px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12px', color: '#0f172a', background: '#fff' }}
             />
           </div>
         </div>
 
-        {/* 8-Color Legend */}
-        <div style={{ padding: '10px 18px', borderBottom: '1px solid #f1f5f9', display: 'flex', gap: '12px', flexWrap: 'wrap', background: '#fafafa' }}>
+        {/* Clean Pill Legend Bar */}
+        <div
+          style={{
+            padding: '10px 20px',
+            borderBottom: '1px solid #e2e8f0',
+            display: 'flex',
+            gap: '8px',
+            flexWrap: 'wrap',
+            background: '#f8fafc',
+          }}
+        >
           {CALENDAR_LEGEND_ITEMS.map(({ key, label, bg, border, Icon }) => (
-            <div key={key} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', fontWeight: 600, color: '#334155' }}>
+            <div
+              key={key}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontSize: '11.5px',
+                fontWeight: 600,
+                color: '#334155',
+                background: '#ffffff',
+                border: '1px solid #e2e8f0',
+                borderRadius: '999px',
+                padding: '3px 10px',
+              }}
+            >
               <span
                 style={{
-                  width: '12px',
-                  height: '12px',
-                  borderRadius: '3px',
+                  width: '9px',
+                  height: '9px',
+                  borderRadius: '999px',
                   background: bg,
                   border: `1.5px solid ${border}`,
                   display: 'inline-block',
                 }}
               />
-              <Icon size={11} color={bg === '#ffffff' ? '#64748b' : bg} />
+              <Icon size={10} color={bg === '#ffffff' ? '#64748b' : bg} />
               <span>{label}</span>
             </div>
           ))}
         </div>
 
-        {/* Calendar + Compact Availability Side Panel */}
-        <div style={{ padding: '16px 18px', display: 'grid', gridTemplateColumns: 'minmax(0, 1.35fr) minmax(280px, 1fr)', gap: '16px', alignItems: 'start' }}>
-          <div>
+        {/* Calendar Grid + Availability Side Panel */}
+        <div
+          style={{
+            padding: '18px 20px',
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1.35fr) minmax(320px, 1fr)',
+            gap: '18px',
+            alignItems: 'start',
+          }}
+        >
+          <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '12px' }}>
             <div className="calendar-grid">
               {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
-                <div key={d} className="calendar-weekday" style={{ fontSize: '12px', padding: '6px' }}>
+                <div
+                  key={d}
+                  className="calendar-weekday"
+                  style={{ fontSize: '11.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em', padding: '6px 4px' }}
+                >
                   {d}
                 </div>
               ))}
@@ -875,14 +1055,24 @@ export const TeamCalendarAndOverlaps = ({
             </div>
           </div>
 
-          {/* Compact Selected Date / Week Side Panel */}
-          <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '14px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
+          {/* Production-Level Availability Side Panel */}
+          <div
+            style={{
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: '14px',
+              padding: '16px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
               <div>
-                <div style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>
+                <div style={{ fontSize: '14.5px', fontWeight: 700, color: '#0f172a' }}>
                   {formatDisplayDate(selectedDate)} Availability
                 </div>
-                <div style={{ fontSize: '11px', color: '#64748b' }}>
+                <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
                   Calculated from individual employee schedules
                 </div>
               </div>
@@ -890,37 +1080,55 @@ export const TeamCalendarAndOverlaps = ({
                 type="button"
                 onClick={() => setDetailModalOpen(true)}
                 className="calendar-nav-btn"
-                style={{ fontSize: '11px', padding: '5px 9px', gap: '5px', color: '#9d174d', fontWeight: 700 }}
+                style={{
+                  fontSize: '11.5px',
+                  padding: '6px 11px',
+                  gap: '6px',
+                  color: '#9d174d',
+                  fontWeight: 700,
+                  background: '#ffffff',
+                  border: '1px solid #fbcfe8',
+                  borderRadius: '8px',
+                  whiteSpace: 'nowrap',
+                }}
               >
                 <FaExpandAlt size={10} /> Details Modal
               </button>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(95px, 1fr))', gap: '6px', marginBottom: '12px' }}>
-              <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '7px 8px' }}>
-                <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 700 }}>TOTAL</div>
-                <div style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>{selectedDayDetails.total}</div>
-              </div>
-              <div style={{ background: '#fff', border: '1px solid #bbf7d0', borderRadius: '8px', padding: '7px 8px' }}>
-                <div style={{ fontSize: '10px', color: '#15803d', fontWeight: 700 }}>AVAILABLE</div>
-                <div style={{ fontSize: '16px', fontWeight: 800, color: '#15803d' }}>{selectedDayDetails.available}</div>
-              </div>
-              <div style={{ background: '#fff', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '7px 8px' }}>
-                <div style={{ fontSize: '10px', color: '#1d4ed8', fontWeight: 700 }}>ON LEAVE</div>
-                <div style={{ fontSize: '16px', fontWeight: 800, color: '#1d4ed8' }}>{selectedDayDetails.onLeave}</div>
-              </div>
-              <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '7px 8px' }}>
-                <div style={{ fontSize: '10px', color: '#475569', fontWeight: 700 }}>WEEKLY OFF</div>
-                <div style={{ fontSize: '16px', fontWeight: 800, color: '#475569' }}>{selectedDayDetails.weeklyOff}</div>
-              </div>
-              <div style={{ background: '#fff', border: '1px solid #ddd6fe', borderRadius: '8px', padding: '7px 8px' }}>
-                <div style={{ fontSize: '10px', color: '#6d28d9', fontWeight: 700 }}>HOLIDAY</div>
-                <div style={{ fontSize: '16px', fontWeight: 800, color: '#6d28d9' }}>{selectedDayDetails.holidayCnt}</div>
-              </div>
+            {/* 5 Crisp Availability KPI Cards */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: '7px' }}>
+              {[
+                { label: 'TOTAL', value: selectedDayDetails.total, color: '#0f172a', border: '#cbd5e1', top: '#64748b' },
+                { label: 'AVAILABLE', value: selectedDayDetails.available, color: '#15803d', border: '#bbf7d0', top: '#16a34a' },
+                { label: 'ON LEAVE', value: selectedDayDetails.onLeave, color: '#1d4ed8', border: '#bfdbfe', top: '#2563eb' },
+                { label: 'WEEKLY OFF', value: selectedDayDetails.weeklyOff, color: '#475569', border: '#cbd5e1', top: '#64748b' },
+                { label: 'HOLIDAY', value: selectedDayDetails.holidayCnt, color: '#6d28d9', border: '#ddd6fe', top: '#7c3aed' },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  style={{
+                    background: '#ffffff',
+                    border: `1px solid ${stat.border}`,
+                    borderTop: `3px solid ${stat.top}`,
+                    borderRadius: '10px',
+                    padding: '8px 6px',
+                    textAlign: 'center',
+                    boxShadow: '0 1px 2px rgba(15,23,42,0.03)',
+                  }}
+                >
+                  <div style={{ fontSize: '9.5px', color: '#64748b', fontWeight: 700, letterSpacing: '0.03em' }}>
+                    {stat.label}
+                  </div>
+                  <div style={{ fontSize: '18px', fontWeight: 800, color: stat.color, marginTop: '3px', fontVariantNumeric: 'tabular-nums' }}>
+                    {stat.value}
+                  </div>
+                </div>
+              ))}
             </div>
 
             {rangeMode === 'week' && (
-              <div style={{ marginBottom: '10px', padding: '8px 10px', borderRadius: '8px', background: '#fdf2f8', border: '1px solid #fbcfe8', fontSize: '11.5px', color: '#9d174d' }}>
+              <div style={{ padding: '9px 12px', borderRadius: '10px', background: '#fdf2f8', border: '1px solid #fbcfe8', fontSize: '11.5px', color: '#9d174d' }}>
                 <strong>Week Approved Leaves ({formatDisplayDate(selectedRange.start)} – {formatDisplayDate(selectedRange.end)}):</strong>{' '}
                 {membersOnApprovedLeave.length > 0
                   ? membersOnApprovedLeave.map((l) => `${l.employeeName} (${formatLeaveTypeLabel(l.leaveType)})`).join(', ')
@@ -929,32 +1137,35 @@ export const TeamCalendarAndOverlaps = ({
             )}
 
             {pagedDetailRows.length > 0 ? (
-              <>
-                <div style={{ overflowX: 'auto', background: '#fff', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11.5px' }}>
+              <div style={{ overflow: 'hidden', background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
                     <thead>
                       <tr style={{ background: '#f1f5f9', color: '#475569', textAlign: 'left' }}>
-                        <th style={{ padding: '7px 8px' }}>Employee</th>
-                        <th style={{ padding: '7px 8px' }}>Department</th>
-                        <th style={{ padding: '7px 8px' }}>Shift</th>
-                        <th style={{ padding: '7px 8px' }}>Availability</th>
+                        <th style={{ padding: '9px 10px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Employee</th>
+                        <th style={{ padding: '9px 10px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Department</th>
+                        <th style={{ padding: '9px 10px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Shift</th>
+                        <th style={{ padding: '9px 10px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.03em', textAlign: 'right' }}>Availability</th>
                       </tr>
                     </thead>
                     <tbody>
                       {pagedDetailRows.map((row) => (
                         <tr key={row.employeeId} style={{ borderTop: '1px solid #f1f5f9' }}>
-                          <td style={{ padding: '7px 8px', fontWeight: 600 }}>{row.employeeName}</td>
-                          <td style={{ padding: '7px 8px', color: '#475569' }}>{row.departmentName}</td>
-                          <td style={{ padding: '7px 8px', color: '#475569' }}>{row.shiftLabel}</td>
-                          <td style={{ padding: '7px 8px' }}>
+                          <td style={{ padding: '9px 10px', fontWeight: 600, color: '#0f172a' }}>{row.employeeName}</td>
+                          <td style={{ padding: '9px 10px', color: '#475569' }}>{row.departmentName}</td>
+                          <td style={{ padding: '9px 10px', color: '#64748b', fontSize: '11.5px' }}>{row.shiftLabel}</td>
+                          <td style={{ padding: '9px 10px', textAlign: 'right' }}>
                             <span
                               style={{
-                                padding: '2px 7px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                padding: '3px 9px',
                                 borderRadius: '999px',
                                 fontSize: '10.5px',
                                 fontWeight: 700,
                                 background: CALENDAR_STATUS_META[row.statusKey]?.bg || '#f1f5f9',
                                 color: CALENDAR_STATUS_META[row.statusKey]?.color || '#334155',
+                                whiteSpace: 'nowrap',
                               }}
                             >
                               {row.availability}
@@ -966,17 +1177,49 @@ export const TeamCalendarAndOverlaps = ({
                   </table>
                 </div>
                 {selectedDayDetails.rows.length > DETAIL_PAGE_SIZE && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', fontSize: '11px', color: '#64748b' }}>
-                    <span>Page {safeDetailPage} of {totalDetailPages}</span>
-                    <div style={{ display: 'flex', gap: '5px' }}>
-                      <button type="button" disabled={safeDetailPage <= 1} onClick={() => setDetailPage((p) => Math.max(1, p - 1))} className="calendar-nav-btn" style={{ padding: '3px 8px', fontSize: '11px' }}>Prev</button>
-                      <button type="button" disabled={safeDetailPage >= totalDetailPages} onClick={() => setDetailPage((p) => Math.min(totalDetailPages, p + 1))} className="calendar-nav-btn" style={{ padding: '3px 8px', fontSize: '11px' }}>Next</button>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '9px 12px',
+                      borderTop: '1px solid #e2e8f0',
+                      background: '#fafafa',
+                      fontSize: '11.5px',
+                      color: '#475569',
+                    }}
+                  >
+                    <span>
+                      Page <strong>{safeDetailPage}</strong> of <strong>{totalDetailPages}</strong>
+                      <span style={{ color: '#94a3b8', marginLeft: '6px' }}>
+                        ({(safeDetailPage - 1) * DETAIL_PAGE_SIZE + 1}–{Math.min(safeDetailPage * DETAIL_PAGE_SIZE, selectedDayDetails.rows.length)} of {selectedDayDetails.rows.length})
+                      </span>
+                    </span>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button
+                        type="button"
+                        disabled={safeDetailPage <= 1}
+                        onClick={() => setDetailPage((p) => Math.max(1, p - 1))}
+                        className="calendar-nav-btn"
+                        style={{ padding: '4px 10px', fontSize: '11px', fontWeight: 600 }}
+                      >
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safeDetailPage >= totalDetailPages}
+                        onClick={() => setDetailPage((p) => Math.min(totalDetailPages, p + 1))}
+                        className="calendar-nav-btn"
+                        style={{ padding: '4px 10px', fontSize: '11px', fontWeight: 600 }}
+                      >
+                        Next
+                      </button>
                     </div>
                   </div>
                 )}
-              </>
+              </div>
             ) : (
-              <div style={{ fontSize: '12px', color: '#64748b', textAlign: 'center', padding: '14px', background: '#fff', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+              <div style={{ fontSize: '12px', color: '#64748b', textAlign: 'center', padding: '18px', background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
                 No employee schedule entries found for {formatDisplayDate(selectedDate)}.
               </div>
             )}
@@ -1076,26 +1319,77 @@ export const TeamCalendarAndOverlaps = ({
       )}
 
       {/* Active Assigned Tasks Overlapping Approved Leave */}
-      <div className="emp-table-card">
+      <div
+        className="emp-table-card"
+        style={{
+          borderRadius: '16px',
+          overflow: 'hidden',
+          border: '1px solid #e2e8f0',
+          boxShadow: '0 1px 3px rgba(15,23,42,0.04), 0 6px 20px rgba(15,23,42,0.03)',
+        }}
+      >
         <div
           style={{
-            padding: '14px 18px',
-            borderBottom: '1px solid var(--border-light)',
+            padding: '15px 20px',
+            borderBottom: '1px solid #e2e8f0',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
             flexWrap: 'wrap',
-            gap: '8px',
+            gap: '10px',
+            background: '#ffffff',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <FaTasks color="#d97706" />
-            <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0 }}>
-              Active Assigned Tasks Overlapping Approved Leave
-            </h3>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <div
+              style={{
+                width: '32px',
+                height: '32px',
+                borderRadius: '9px',
+                background: '#fffbeb',
+                color: '#d97706',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <FaTasks size={14} />
+            </div>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
+                  Active Assigned Tasks Overlapping Approved Leave
+                </h3>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    padding: '2px 9px',
+                    borderRadius: '999px',
+                    background: taskOverlaps.length > 0 ? '#fef3c7' : '#f1f5f9',
+                    color: taskOverlaps.length > 0 ? '#92400e' : '#64748b',
+                  }}
+                >
+                  {taskOverlaps.length}
+                </span>
+              </div>
+              <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                Visibility only — tasks are never auto-cancelled or reassigned
+              </div>
+            </div>
           </div>
-          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-            Visibility only — tasks are never auto-cancelled or reassigned
+          <span
+            style={{
+              fontSize: '11px',
+              fontWeight: 600,
+              color: '#475569',
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: '999px',
+              padding: '4px 10px',
+            }}
+          >
+            Read-Only Alert
           </span>
         </div>
 

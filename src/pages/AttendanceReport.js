@@ -877,7 +877,9 @@ const AttendanceReport = ({ user }) => {
           Number(r.workingHours || 0).toFixed(2),
           Number(r.overtimeHours || 0).toFixed(2),
           lateInfo.text,
-          r.status === 'HOLIDAY' && r.holidayName ? `HOLIDAY (${r.holidayName})` : (r.status || '')
+          r.status === 'HOLIDAY' && r.holidayName
+            ? `HOLIDAY (${r.holidayName})`
+            : (r.onSite && r.status === 'PRESENT' ? 'PRESENT (Client Site)' : (r.status || ''))
         ]
           .map(escapeCsv)
           .join(',');
@@ -1446,7 +1448,7 @@ const AttendanceReport = ({ user }) => {
                                 <span className="ar-badge" style={{ background: badge.bg, color: badge.color }}>
                                   {statusKey === 'HOLIDAY' && row.holidayName
                                     ? `Holiday (${row.holidayName})`
-                                    : badge.label}
+                                    : (row.onSite && statusKey === 'PRESENT' ? 'Present (Client Site)' : badge.label)}
                                 </span>
                               </td>
                             </tr>

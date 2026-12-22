@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { FaCheckCircle, FaSignInAlt, FaSignOutAlt, FaChevronLeft, FaChevronRight, FaChevronDown, FaExclamationTriangle, FaChartBar, FaUsers } from 'react-icons/fa';
+import { FaCheckCircle, FaSignInAlt, FaSignOutAlt, FaChevronLeft, FaChevronRight, FaChevronDown, FaExclamationTriangle, FaChartBar, FaUsers, FaClock, FaCalendarAlt, FaTimesCircle, FaUmbrellaBeach, FaCalendarCheck, FaTasks } from 'react-icons/fa';
 import {
   Chart as ChartJS,
   ArcElement,
@@ -15,6 +15,12 @@ import { Doughnut, Bar } from 'react-chartjs-2';
 import { API_ENDPOINTS, STORAGE_KEYS } from '../config/api.config';
 import { toast, ToastContainer } from '../components/Toast';
 import LoadingSpinner from '../components/LoadingSpinner';
+import LiveAttendanceClock from './attendance/components/LiveAttendanceClock';
+import AttendanceStatusBadge from './attendance/components/AttendanceStatusBadge';
+import AttendanceDetailsDrawer from './attendance/components/AttendanceDetailsDrawer';
+import Pagination from '../components/common/Pagination';
+import { TableSkeleton, EmptyState, StatusBadge } from '../components/common/SkeletonLoader';
+import './attendance/styles/attendance.css';
 import {
   evaluateShiftTimingRules,
   filterBackendRecordsForCurrentEmployee,
@@ -42,8 +48,11 @@ ChartJS.register(ArcElement, CategoryScale, LinearScale, BarElement, Tooltip, Le
 
 /* Layout-only styles (no effect on data or API logic) */
 const LAYOUT_CSS = `
-.ad-page { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
-.ad-card { background: #fff; border: 1px solid var(--border-light, #e2e8f0); border-radius: 16px; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); }
+.ad-page { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+.ad-card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -16px rgba(15, 23, 42, 0.14); }
+.ad-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 2px 2px 0; }
+.ad-header-title { font-family: 'Sora', sans-serif; font-size: 22px; font-weight: 800; color: #0f172a; margin: 0; letter-spacing: -0.02em; }
+.ad-header-sub { font-size: 13px; color: #64748b; margin: 2px 0 0; }
 
 .ad-header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
 .ad-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -59,19 +68,20 @@ const LAYOUT_CSS = `
 .ad-mark { padding: 22px 24px; display: flex; flex-direction: column; gap: 18px; }
 .ad-mark-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
 .ad-mark-title { font-family: 'Sora', sans-serif; font-size: 17px; font-weight: 700; margin: 0; color: #0f172a; }
-.ad-clock { text-align: right; }
-.ad-clock-time { font-family: 'Sora', sans-serif; font-size: 28px; font-weight: 700; color: #0f172a; line-height: 1.1; }
-.ad-clock-date { font-size: 12px; color: var(--text-muted, #64748b); margin-top: 2px; }
+.ad-clock { text-align: right; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 8px 14px; }
+.ad-clock-time { font-family: 'Sora', sans-serif; font-size: 24px; font-weight: 700; color: #0f172a; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.ad-clock-date { font-size: 11.5px; color: var(--text-muted, #64748b); margin-top: 2px; }
 
-.ad-times { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; border: 1px solid var(--border-light, #e2e8f0); border-radius: 12px; overflow: hidden; }
-.ad-time-cell { padding: 12px 14px; background: #f8fafc; }
-.ad-time-cell + .ad-time-cell { border-left: 1px solid var(--border-light, #e2e8f0); }
-.ad-time-label { font-size: 11px; font-weight: 600; color: var(--text-muted, #64748b); }
-.ad-time-value { font-family: 'Sora', sans-serif; font-size: 17px; font-weight: 700; color: #0f172a; margin-top: 4px; }
+.ad-times { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background: #f8fafc; }
+.ad-time-cell { padding: 13px 16px; background: #f8fafc; }
+.ad-time-cell + .ad-time-cell { border-left: 1px solid #e2e8f0; }
+.ad-time-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #64748b; }
+.ad-time-value { font-family: 'Sora', sans-serif; font-size: 18px; font-weight: 700; color: #0f172a; margin-top: 4px; font-variant-numeric: tabular-nums; }
 
 .ad-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.ad-btn { padding: 12px 18px; font-size: 14px; font-weight: 700; border-radius: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; border: none; }
-.ad-btn:focus-visible { outline: 2px solid #9d174d; outline-offset: 2px; }
+.ad-btn { padding: 12px 18px; font-size: 14px; font-weight: 700; border-radius: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; border: none; transition: transform 0.14s ease, box-shadow 0.14s ease; }
+.ad-btn:not(:disabled):hover { transform: translateY(-1px); box-shadow: 0 6px 16px -8px rgba(15, 23, 42, 0.3); }
+.ad-btn:focus-visible { outline: 2px solid #4f46e5; outline-offset: 2px; }
 .ad-hint { padding: 9px 12px; border-radius: 8px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 12px; font-weight: 600; }
 
 .ad-dist { padding: 18px 20px; display: flex; flex-direction: column; }
@@ -82,11 +92,11 @@ const LAYOUT_CSS = `
 .ad-chart-center span { font-size: 11px; color: var(--text-muted, #64748b); }
 
 .ad-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.ad-kpi { padding: 13px 15px; background: var(--card-bg, #fff); border: 1px solid #f1e4e8; border-radius: 14px; border-top-width: 3px; transition: transform 0.18s ease, box-shadow 0.18s ease; }
-.ad-kpi:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(157, 23, 77, 0.08); }
-.ad-kpi-label { font-size: 11px; font-weight: 600; color: var(--text-muted, #64748b); text-transform: uppercase; }
-.ad-kpi-value { font-size: 24px; font-weight: 700; font-family: 'Sora', sans-serif; margin-top: 4px; }
-.ad-kpi-note { font-size: 11px; color: var(--text-muted, #64748b); margin-top: 2px; }
+.ad-kpi { padding: 14px 16px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; border-top-width: 3px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03); transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease; }
+.ad-kpi:hover { transform: translateY(-2px); box-shadow: 0 8px 20px -12px rgba(15, 23, 42, 0.18); border-color: #cbd5e1; }
+.ad-kpi-label { font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em; }
+.ad-kpi-value { font-size: 25px; font-weight: 800; font-family: 'Sora', sans-serif; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.ad-kpi-note { font-size: 11.5px; color: #64748b; margin-top: 2px; }
 
 .ad-bottom { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
 .ad-bottom > .ad-bar { order: -1; }
@@ -141,16 +151,11 @@ const LAYOUT_CSS = `
   .ad-panel { animation: none !important; }
 }
 
-.ad-shift-alert { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-radius: 14px; background: #fef2f2; border: 1.5px solid #ef4444; color: #991b1b; animation: adAlertBlink 1.2s ease-in-out infinite; }
-.ad-shift-alert-icon { display: inline-flex; flex: none; color: #dc2626; font-size: 20px; animation: adIconBlink 1.2s steps(2, jump-none) infinite; }
-.ad-shift-alert-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.ad-shift-alert-label { font-size: 12px; font-weight: 700; color: #b91c1c; }
-.ad-shift-alert-text { font-family: 'Sora', sans-serif; font-size: 16px; font-weight: 700; color: #7f1d1d; }
-@keyframes adAlertBlink {
-  0%, 100% { background: #fef2f2; box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); border-color: #fca5a5; }
-  50% { background: #fee2e2; box-shadow: 0 0 0 5px rgba(239, 68, 68, 0.22); border-color: #ef4444; }
-}
-@keyframes adIconBlink { 0% { opacity: 1; } 100% { opacity: 0.15; } }
+.ad-shift-alert { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border-radius: 14px; background: linear-gradient(90deg, #eef2ff 0%, #f8fafc 100%); border: 1px solid #c7d2fe; color: #1e1b4b; box-shadow: 0 1px 2px rgba(79, 70, 229, 0.06); }
+.ad-shift-alert-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 34px; border-radius: 10px; background: #e0e7ff; color: #4338ca; font-size: 15px; }
+.ad-shift-alert-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ad-shift-alert-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #4f46e5; }
+.ad-shift-alert-text { font-family: 'Sora', sans-serif; font-size: 15px; font-weight: 700; color: #0f172a; }
 @media (prefers-reduced-motion: reduce) {
   .ad-shift-alert, .ad-shift-alert-icon { animation: none !important; }
 }
@@ -232,22 +237,20 @@ const AttendanceDashboard = ({ user }) => {
   const [teamRows, setTeamRows] = useState([]);
   const [teamFilters, setTeamFilters] = useState({ branchId: '', departmentId: '', search: '', status: '', date: '' });
   const [teamPage, setTeamPage] = useState(1);
+  const [teamPageSize, setTeamPageSize] = useState(10);
   const [branches, setBranches] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [joiningDate, setJoiningDate] = useState(() => {
     const raw = user?.joiningDate || user?.joinDate || localStorage.getItem('employee_joining_date') || '';
     return raw ? String(raw).split('T')[0] : null;
   });
-  const [clockNow, setClockNow] = useState(new Date());
+  const [activeTab, setActiveTab] = useState('my');
+  const [calView, setCalView] = useState('calendar');
+  const [kpiFilter, setKpiFilter] = useState('');
+  const [selectedRecord, setSelectedRecord] = useState(null);
   const monthReqSeqRef = useRef(0);
   const breakdownPanelRef = useRef(null);
   const calendarPanelRef = useRef(null);
-
-  // Live clock (display only)
-  useEffect(() => {
-    const t = setInterval(() => setClockNow(new Date()), 30000);
-    return () => clearInterval(t);
-  }, []);
 
   // Auto-scroll smoothly when either bottom toggle panel opens
   useEffect(() => {
@@ -326,11 +329,13 @@ const AttendanceDashboard = ({ user }) => {
 
   const normalizeStatus = (status, checkIn, isApproved) => {
     const s = String(status || '').toUpperCase().trim();
+    if (s === 'APPROVED' || s === 'REGULARIZED' || s === 'APPROVED_PRESENT' || isApproved === true || isApproved === 1) {
+      if (s === 'HALF_DAY' || s === 'APPROVED_HALF_DAY') return 'HALF_DAY';
+      if (s === 'LEAVE' || s === 'APPROVED_LEAVE') return 'LEAVE';
+      return 'PRESENT';
+    }
     if (s === 'PRESENT' || s === 'HALF_DAY' || s === 'LEAVE' || s === 'ABSENT' || s === 'WEEKEND' || s === 'HOLIDAY') {
       return s;
-    }
-    if (s === 'APPROVED' || s === 'REGULARIZED' || s === 'APPROVED_PRESENT' || isApproved === true || isApproved === 1) {
-      return 'PRESENT';
     }
     if (s === 'APPROVED_LEAVE') return 'LEAVE';
     if (s === 'APPROVED_HALF_DAY') return 'HALF_DAY';
@@ -504,6 +509,7 @@ const AttendanceDashboard = ({ user }) => {
               checkIn,
               checkOut,
               status,
+              onSite: Boolean(r.onSite ?? existing.onSite),
               workingHours: r.workingHours !== undefined ? Number(r.workingHours) : (r.hours !== undefined ? Number(r.hours) : (existing.workingHours ?? 0)),
               overtimeHours: r.overtimeHours !== undefined ? Number(r.overtimeHours) : (existing.overtimeHours ?? 0)
             };
@@ -745,12 +751,14 @@ const AttendanceDashboard = ({ user }) => {
     window.addEventListener('hrms_shifts_updated', handleSync);
     window.addEventListener('hrms_active_policy_updated', handleSync);
     window.addEventListener('hrms_leave_updated', handleSync);
+    window.addEventListener('hrms_client_verification_updated', handleSync);
 
     return () => {
       window.removeEventListener('hrms_attendance_updated', handleSync);
       window.removeEventListener('hrms_shifts_updated', handleSync);
       window.removeEventListener('hrms_active_policy_updated', handleSync);
       window.removeEventListener('hrms_leave_updated', handleSync);
+      window.removeEventListener('hrms_client_verification_updated', handleSync);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentMonth, fetchShiftAndPolicyData, user]);
@@ -991,19 +999,68 @@ const AttendanceDashboard = ({ user }) => {
     for (let day = 1; day <= daysInMonth; day++) {
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       const isToday = dateStr === today;
-      const statusClass = getDateStatusClass(dateStr);
-      const tooltip = getStatusTooltip(dateStr);
+      const record = getAttendanceForDate(dateStr);
+      const isClientSite = Boolean(record?.onSite);
+      const statusClass = isClientSite ? 'calendar-day-present' : getDateStatusClass(dateStr);
+      const tooltip = isClientSite
+        ? `PRESENT (Client Site Approved${record?.clientName ? `: ${record.clientName}` : ''})`
+        : getStatusTooltip(dateStr);
       const isFuture = isFutureDate(dateStr);
+      const dayStatusKey = isClientSite
+        ? 'PRESENT'
+        : String(record?.status || (statusClass.includes('present') ? 'PRESENT' : statusClass.includes('absent') ? 'ABSENT' : statusClass.includes('halfday') ? 'HALF_DAY' : statusClass.includes('leave') ? 'LEAVE' : statusClass.includes('holiday') ? 'HOLIDAY' : statusClass.includes('weekend') ? 'WEEKEND' : '')).toUpperCase();
+      const isDimmed = Boolean(kpiFilter && dayStatusKey !== kpiFilter);
+
+      const isLiveOnDuty = Boolean(isToday && record?.checkIn && !record?.checkOut && !isClientSite);
+      const isEarlyCheckout = Boolean(!isClientSite && record?.isEarlyExit && record?.checkOut);
+      const effectiveStatusClass = isLiveOnDuty
+        ? 'calendar-day-onduty'
+        : (isEarlyCheckout && statusClass === 'calendar-day-present' ? 'calendar-day-halfday' : statusClass);
+      const dayTagMap = {
+        PRESENT: isClientSite
+          ? { text: 'Client Site', cls: 'present' }
+          : isLiveOnDuty
+            ? { text: 'On Duty', cls: 'on_duty' }
+            : isEarlyCheckout
+              ? { text: 'Early Exit', cls: 'half_day' }
+              : { text: 'Present', cls: 'present' },
+        ABSENT: { text: 'Absent', cls: 'absent' },
+        HALF_DAY: { text: isEarlyCheckout ? 'Early Exit' : 'Half Day', cls: 'half_day' },
+        LEAVE: { text: 'Leave', cls: 'leave' },
+        HOLIDAY: { text: 'Holiday', cls: 'holiday' },
+        WEEKEND: { text: 'Off', cls: 'weekend' },
+      };
+      const dayTag = isLiveOnDuty
+        ? { text: 'On Duty', cls: 'on_duty' }
+        : (dayTagMap[dayStatusKey] || null);
 
       days.push(
         <div
           key={day}
-          className={`calendar-day ${statusClass} ${isToday ? 'calendar-day-today' : ''} ${isFuture && !statusClass ? 'calendar-day-future' : ''}`}
-          style={{ '--i': day }}
+          role="button"
+          tabIndex={0}
+          onClick={() => setSelectedRecord(record ? { ...record, date: dateStr } : { date: dateStr, status: dayStatusKey || 'PENDING' })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setSelectedRecord(record ? { ...record, date: dateStr } : { date: dateStr, status: dayStatusKey || 'PENDING' });
+            }
+          }}
+          className={`calendar-day ${effectiveStatusClass} ${isToday ? 'calendar-day-today' : ''} ${isFuture && !effectiveStatusClass ? 'calendar-day-future' : ''}${isDimmed ? ' is-dimmed' : ''}`}
+          style={{
+            '--i': day,
+            ...(isClientSite ? { background: '#dcfce7', borderColor: '#86efac', color: '#15803d' } : {}),
+          }}
           title={tooltip}
         >
           <span className="calendar-day-number">{day}</span>
-          {statusClass && <span className="calendar-day-indicator"></span>}
+          {dayTag ? (
+            <span className={`att-day-tag ${dayTag.cls}`}>
+              {dayTag.text}
+            </span>
+          ) : (
+            statusClass && <span className="calendar-day-indicator"></span>
+          )}
         </div>
       );
     }
@@ -1027,29 +1084,110 @@ const AttendanceDashboard = ({ user }) => {
 
   const distTotal = workingStats.presentDays + workingStats.halfDays + workingStats.leaveDays + workingStats.absentDays;
 
+  const rawPresent = Number(workingStats.presentDays ?? stats.totalPresent ?? 0);
+  const rawHalf = Number(workingStats.halfDays ?? 0);
+  const rawAbsent = Number(workingStats.absentDays ?? 0);
+  const clientSitePresentCount = rawSummary?.clientSitePresentDays != null
+    ? Number(rawSummary.clientSitePresentDays)
+    : (monthlyRecords || []).filter(
+        (r) => r && r.onSite && String(r.status || '').toUpperCase() === 'PRESENT'
+      ).length;
+  const regularPresentCount = rawSummary?.regularPresentDays != null
+    ? Number(rawSummary.regularPresentDays)
+    : Math.max(0, rawPresent - clientSitePresentCount);
+
+  const isTodayCheckedInLive = Boolean(isCheckedIn && !isCheckedOut);
+  const todayLiveStatusKey = isTodayCheckedInLive
+    ? 'ON_DUTY'
+    : (isCheckedOut ? (todayRecord?.status || 'COMPLETED') : (todayRecord?.status || 'PENDING'));
+  const todayLiveStatusLabel = isTodayCheckedInLive
+    ? 'On Duty · Checked In'
+    : (todayRecord ? (todayRecord.statusLabel || getStatusText(todayRecord)) : 'Not Checked In');
+  const shiftDurationHours = (() => {
+    const raw = Number(activeShift?.durationHours || activePolicy?.fullDayHours || 8);
+    return raw > 0 ? raw : 8;
+  })();
+
   const kpis = [
     {
       label: 'Working Days',
-      color: '#9d174d',
+      filterKey: '',
+      icon: <FaCalendarAlt />,
+      iconBg: '#eff6ff',
+      color: '#2563eb',
       value: workingStats.scheduledWorkingDays != null ? workingStats.scheduledWorkingDays : 'N/A',
-      note: workingStats.elapsedWorkingDays != null ? `Elapsed: ${workingStats.elapsedWorkingDays} days` : 'Policy calendar'
+      note: workingStats.elapsedWorkingDays != null ? `${workingStats.elapsedWorkingDays} elapsed` : 'Policy calendar'
     },
     {
       label: 'Present Days',
-      color: '#15803d',
-      value: workingStats.presentDays ?? stats.totalPresent,
-      note: `Rate: ${workingStats.elapsedWorkingDays > 0 ? `${workingStats.attendancePercentage}%` : 'N/A'} · ${workingStats.totalWorkingHours.toFixed(1)}h`
+      filterKey: 'PRESENT',
+      icon: <FaCheckCircle />,
+      iconBg: '#ecfdf5',
+      color: '#10b981',
+      value: rawPresent,
+      note: clientSitePresentCount > 0
+        ? `${regularPresentCount} regular · ${clientSitePresentCount} client site`
+        : 'Full working days'
     },
-    { label: 'Absent Days', color: '#dc2626', value: workingStats.absentDays, note: 'Excludes future & off days' },
-    { label: 'Half Days', color: '#d97706', value: workingStats.halfDays, note: 'Partial attendance' },
-    { label: 'Leave Days', color: '#1d4ed8', value: workingStats.leaveDays, note: 'Approved leaves' },
-    { label: 'Weekly Offs', color: '#475569', value: workingStats.weeklyOffsCount ?? 0, note: 'Configured schedule' },
-    { label: 'Holidays', color: '#6d28d9', value: workingStats.holidaysCount ?? 0, note: 'Company holidays' },
-    { label: 'Late Arrivals', color: '#be123c', value: workingStats.lateArrivalsCount ?? 0, note: `OT: +${workingStats.totalOvertimeHours.toFixed(1)}h` }
+    {
+      label: 'Absent Days',
+      filterKey: 'ABSENT',
+      icon: <FaTimesCircle />,
+      iconBg: '#fef2f2',
+      color: '#ef4444',
+      value: rawAbsent,
+      note: 'Missed working days'
+    },
+    {
+      label: 'Half Days',
+      filterKey: 'HALF_DAY',
+      icon: <FaClock />,
+      iconBg: '#fff7ed',
+      color: '#f59e0b',
+      value: rawHalf,
+      note: 'Partial attendance'
+    },
+    {
+      label: 'Leave Days',
+      filterKey: 'LEAVE',
+      icon: <FaUmbrellaBeach />,
+      iconBg: '#eff6ff',
+      color: '#2563eb',
+      value: workingStats.leaveDays,
+      note: 'Approved leaves'
+    },
+    {
+      label: 'Weekly Offs',
+      filterKey: 'WEEKEND',
+      icon: <FaCalendarCheck />,
+      iconBg: '#f1f5f9',
+      color: '#475569',
+      value: workingStats.weeklyOffsCount ?? 0,
+      note: 'Scheduled offs'
+    },
+    {
+      label: 'Holidays',
+      filterKey: 'HOLIDAY',
+      icon: <FaCalendarAlt />,
+      iconBg: '#f5f3ff',
+      color: '#8b5cf6',
+      value: workingStats.holidaysCount ?? 0,
+      note: 'Company holidays'
+    },
+    {
+      label: 'Late Arrivals',
+      filterKey: '',
+      icon: <FaExclamationTriangle />,
+      iconBg: '#fff7ed',
+      color: '#d97706',
+      value: workingStats.lateArrivalsCount ?? 0,
+      note: `OT: +${workingStats.totalOvertimeHours.toFixed(1)}h`
+    }
   ];
 
   const legendItems = [
     ['present-color', 'Present'],
+    ['present-color', 'Present (Client Site)'],
     ['absent-color', 'Absent'],
     ['leave-color', 'Leave'],
     ['weekend-color', 'Weekend'],
@@ -1067,37 +1205,89 @@ const AttendanceDashboard = ({ user }) => {
       <ToastContainer />
       <style>{ATTENDANCE_CALENDAR_SCOPED_CSS}</style>
       <style>{LAYOUT_CSS}</style>
-      <div className="attendance-root ad-page" style={{ fontFamily: "'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" }}>
+      <div className="attendance-root att-page">
         {loading && (
           <div className="emp-modal-overlay">
             <LoadingSpinner message="Processing..." />
           </div>
         )}
 
-        {canViewReport && (
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        {/* Compact Enterprise Header */}
+        <div className="att-header">
+          <div>
+            <h1 className="att-title">Attendance Overview</h1>
+            <p className="att-subtitle">Track your attendance and working hours</p>
+          </div>
+          <div className="att-header-actions">
+            <div className="att-month-nav" role="group" aria-label="Month navigation">
+              <button type="button" onClick={() => changeMonth(-1)} title="Previous Month" aria-label="Previous month">
+                <FaChevronLeft size={12} />
+              </button>
+              <span className="att-month-label">
+                {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}
+              </span>
+              <button type="button" onClick={() => changeMonth(1)} title="Next Month" aria-label="Next month">
+                <FaChevronRight size={12} />
+              </button>
+            </div>
             <button
               type="button"
-              onClick={() => navigate('/attendance-report')}
-              className="btn-gradient"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '9px 16px', borderRadius: '10px', border: 'none', fontSize: '13px', fontWeight: 700, cursor: 'pointer' }}
+              className="att-btn-ghost"
+              onClick={() => {
+                const now = new Date();
+                setCurrentMonth(now);
+                fetchMonthlyStats(now);
+              }}
             >
-              <FaChartBar size={13} />
-              Attendance Report
+              Today
             </button>
+            {canViewReport && (
+              <button
+                type="button"
+                onClick={() => navigate('/attendance-report')}
+                className="att-btn-primary"
+              >
+                <FaChartBar size={12} />
+                Attendance Report
+              </button>
+            )}
           </div>
-        )}
+        </div>
 
-        {/* Today's shift alert (live from backend: my-shift + active policy) */}
-        <div className="ad-shift-alert" role="alert">
-          <span className="ad-shift-alert-icon"><FaExclamationTriangle /></span>
-          <div className="ad-shift-alert-body">
-            <span className="ad-shift-alert-label">Your shift today</span>
-            <span className="ad-shift-alert-text">
-              {activeShift
-                ? `${activeShift.name} (${format12Hour(activeShift.startTime)} – ${format12Hour(activeShift.endTime)})`
-                : (shiftLoaded ? 'No shift assigned for today' : 'Loading shift...')}
-            </span>
+        {/* Compact Tabs + Cross-Module Shortcut Links */}
+        <div className="att-tabs-bar">
+          <div className="att-tabs" role="tablist" aria-label="Attendance views">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'my'}
+              className={`att-tab${activeTab === 'my' ? ' is-active' : ''}`}
+              onClick={() => setActiveTab('my')}
+            >
+              <FaClock size={12} /> My Attendance
+            </button>
+            {canViewReport && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'team'}
+                className={`att-tab${activeTab === 'team' ? ' is-active' : ''}`}
+                onClick={() => {
+                  setActiveTab('team');
+                  if (!teamOpen) setTeamOpen(true);
+                }}
+              >
+                <FaUsers size={12} /> Team Attendance
+              </button>
+            )}
+          </div>
+          <div className="att-quick-links">
+            <button type="button" className="att-quick-link" onClick={() => navigate('/LeaveDashboard')}>
+              <FaCalendarAlt size={10} /> Leave
+            </button>
+            <button type="button" className="att-quick-link" onClick={() => navigate('/tasks')}>
+              <FaTasks size={10} /> Tasks
+            </button>
           </div>
         </div>
 
@@ -1108,271 +1298,268 @@ const AttendanceDashboard = ({ user }) => {
             <button
               type="button"
               onClick={() => { fetchTodayStatus(); fetchMonthlyStats(currentMonth); }}
-              style={{ padding: '6px 14px', borderRadius: '8px', border: '1px solid #fca5a5', background: '#fff', color: '#b91c1c', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
+              className="att-btn-ghost"
             >
               Retry
             </button>
           </div>
         )}
 
-        {/* Top row: Mark Attendance + Monthly distribution */}
-        <div className="ad-top">
-          <div className="ad-card ad-mark">
-            <div className="ad-mark-head">
-              <div>
-                <div className="ad-title-row">
-                  <h2 className="ad-mark-title">Mark Attendance</h2>
-                  <span className={`badge-${getStatusColor(todayRecord?.status)}`} style={{ fontSize: '11px', padding: '3px 10px' }}>
-                    {todayRecord ? (todayRecord.statusLabel || getStatusText(todayRecord)) : 'Not Checked In'}
+        {activeTab === 'my' && (
+          <>
+            {/* Row 1: 60% Mark Attendance + 40% Monthly Attendance */}
+            <div className="att-top-grid">
+              <div className="att-card att-mark-card">
+                <div className="att-mark-top">
+                  <div>
+                    <div className="att-mark-title-row">
+                      <FaClock size={14} color="#2563eb" />
+                      <h2 className="att-section-title">Mark Attendance</h2>
+                      <AttendanceStatusBadge
+                        status={todayLiveStatusKey}
+                        label={todayLiveStatusLabel}
+                        onSite={Boolean(todayRecord?.onSite)}
+                        isLate={Boolean(todayRecord?.isLate && !isTodayCheckedInLive)}
+                      />
+                    </div>
+                    <div className="att-shift-line">
+                      <span>Shift:</span>
+                      <strong>
+                        {activeShift
+                          ? `${activeShift.name} · ${format12Hour(activeShift.startTime)} – ${format12Hour(activeShift.endTime)}`
+                          : (shiftLoaded ? 'Not Assigned' : 'Loading...')}
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+
+                <LiveAttendanceClock
+                  checkIn={todayRecord?.checkIn}
+                  checkOut={todayRecord?.checkOut}
+                  workingHours={todayRecord?.workingHours}
+                  requiredHours={shiftDurationHours}
+                  formatTime={formatTime}
+                />
+
+                <div className="att-actions">
+                  <button
+                    onClick={handleCheckIn}
+                    disabled={checkInDisabled}
+                    className="att-punch-btn att-punch-in"
+                  >
+                    <FaSignInAlt size={13} />
+                    {isCheckedIn || isCheckedOut ? 'Checked In' : 'Check In'}
+                  </button>
+
+                  <button
+                    onClick={handleCheckOut}
+                    disabled={checkOutDisabled}
+                    className="att-punch-btn att-punch-out"
+                  >
+                    {isCheckedOut ? <FaCheckCircle size={13} /> : <FaSignOutAlt size={13} />}
+                    {isCheckedOut ? 'Checked Out' : 'Check Out'}
+                  </button>
+                </div>
+
+                {activeShift && shiftLoaded && !isCheckedIn && !isCheckedOut && !isWeekend && !isOnLeave && !isHoliday && !timingRules.canCheckIn && (
+                  <div className="att-hint-bar">
+                    Check-in opens at {timingRules.checkInWindowStartFormatted} ({timingRules.checkInBeforeMinutes} minutes before shift start).
+                  </div>
+                )}
+              </div>
+
+              <div className="att-card att-dist-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                  <h3 className="att-section-title">Monthly Attendance</h3>
+                  <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>
+                    {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}
                   </span>
                 </div>
-                <div style={{ marginTop: '6px', fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>
-                  Shift:{' '}
-                  <strong style={{ color: '#0f172a' }}>
-                    {activeShift
-                      ? `${activeShift.name} (${format12Hour(activeShift.startTime)} – ${format12Hour(activeShift.endTime)})`
-                      : (shiftLoaded ? 'Not Assigned' : 'Loading...')}
-                  </strong>
+                <div className="att-chart-box">
+                  {distTotal > 0 ? (
+                    <>
+                      <Doughnut
+                        data={statusChartData}
+                        options={{
+                          responsive: true,
+                          maintainAspectRatio: false,
+                          cutout: '70%',
+                          plugins: { legend: { display: false } }
+                        }}
+                      />
+                      <div className="att-chart-center">
+                        <strong>{workingStats.elapsedWorkingDays > 0 ? `${workingStats.attendancePercentage}%` : distTotal}</strong>
+                        <span>{workingStats.elapsedWorkingDays > 0 ? 'Attendance' : 'Days Logged'}</span>
+                      </div>
+                    </>
+                  ) : (
+                    <span style={{ fontSize: '12px', color: '#64748b' }}>No elapsed attendance entries for this month</span>
+                  )}
                 </div>
-              </div>
-              <div className="ad-clock">
-                <div className="ad-clock-time">
-                  {clockNow.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
+
+                <div className="att-legend-compact">
+                  <span><i className="att-legend-dot" style={{ background: '#10b981' }} />Present</span>
+                  <span><i className="att-legend-dot" style={{ background: '#ef4444' }} />Absent</span>
+                  <span><i className="att-legend-dot" style={{ background: '#f59e0b' }} />Half Day</span>
+                  <span><i className="att-legend-dot" style={{ background: '#2563eb' }} />Approved Leave</span>
                 </div>
-                <div className="ad-clock-date">
-                  {clockNow.toLocaleDateString('en-US', { weekday: 'long', day: 'numeric', month: 'long' })}
+
+                <div className="att-dist-summary">
+                  <div className="att-dist-item"><span>Total Working Days</span><strong>{workingStats.scheduledWorkingDays ?? 'N/A'}</strong></div>
+                  <div className="att-dist-item"><span>Elapsed Working Days</span><strong>{workingStats.elapsedWorkingDays ?? 'N/A'}</strong></div>
+                  <div className="att-dist-item"><span>Total Working Hours</span><strong>{workingStats.totalWorkingHours.toFixed(1)}h</strong></div>
+                  <div className="att-dist-item"><span>Overtime Hours</span><strong>+{workingStats.totalOvertimeHours.toFixed(1)}h</strong></div>
                 </div>
               </div>
             </div>
 
-            <div className="ad-times">
-              <div className="ad-time-cell">
-                <div className="ad-time-label">Check in</div>
-                <div className="ad-time-value">{todayRecord?.checkIn ? formatTime(todayRecord.checkIn) : '--:--'}</div>
+            {/* Row 2: 8 Compact Clickable Statistics Cards */}
+            {loadingMonthly && !apiError && dashRawRecords.length === 0 ? (
+              <div className="att-kpi-grid">
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((idx) => (
+                  <div key={idx} className="attendance-skeleton" style={{ height: '90px', borderRadius: '12px' }} />
+                ))}
               </div>
-              <div className="ad-time-cell">
-                <div className="ad-time-label">Check out</div>
-                <div className="ad-time-value">{todayRecord?.checkOut ? formatTime(todayRecord.checkOut) : '--:--'}</div>
-              </div>
-              <div className="ad-time-cell">
-                <div className="ad-time-label">Hours today</div>
-                <div className="ad-time-value">
-                  {Number(todayRecord?.workingHours || 0) > 0 ? `${Number(todayRecord.workingHours).toFixed(1)}h` : '--'}
-                </div>
-              </div>
-            </div>
-
-            <div className="ad-actions">
-              <button
-                onClick={handleCheckIn}
-                disabled={checkInDisabled}
-                className={`ad-btn ${canCheckIn && !isCheckedIn && !isCheckedOut ? 'btn-gradient' : 'btn-outline-indigo'}`}
-                style={{
-                  opacity: (isCheckedIn || isCheckedOut) ? 0.85 : canCheckIn ? 1 : 0.55,
-                  cursor: canCheckIn && !isCheckedIn && !isCheckedOut ? 'pointer' : 'default'
-                }}
-              >
-                <FaSignInAlt size={13} />
-                {isCheckedIn || isCheckedOut ? 'Checked In' : 'Check In'}
-              </button>
-
-              <button
-                onClick={handleCheckOut}
-                disabled={checkOutDisabled}
-                className="ad-btn"
-                style={{
-                  color: '#fff',
-                  background: isCheckedOut
-                    ? '#64748b'
-                    : canCheckOut
-                    ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
-                    : '#cbd5e1',
-                  opacity: (canCheckOut || isCheckedOut) ? 1 : 0.7,
-                  cursor: canCheckOut && !isCheckedOut ? 'pointer' : 'default'
-                }}
-              >
-                {isCheckedOut ? <FaCheckCircle size={13} /> : <FaSignOutAlt size={13} />}
-                {isCheckedOut ? 'Checked Out' : 'Check Out'}
-              </button>
-            </div>
-
-            {activeShift && shiftLoaded && !isCheckedIn && !isCheckedOut && !isWeekend && !isOnLeave && !isHoliday && !timingRules.canCheckIn && (
-              <div className="ad-hint">
-                Check-in opens at {timingRules.checkInWindowStartFormatted} ({timingRules.checkInBeforeMinutes} minutes before shift start).
+            ) : (
+              <div className="att-kpi-grid">
+                {kpis.map((k) => {
+                  const isActive = Boolean(k.filterKey && kpiFilter === k.filterKey);
+                  return (
+                    <button
+                      key={k.label}
+                      type="button"
+                      className={`att-kpi-card${isActive ? ' is-active' : ''}`}
+                      onClick={() => {
+                        if (!k.filterKey) return;
+                        setKpiFilter((prev) => (prev === k.filterKey ? '' : k.filterKey));
+                        if (!calendarOpen) setCalendarOpen(true);
+                      }}
+                    >
+                      <div className="att-kpi-top">
+                        <span className="att-kpi-label">{k.label}</span>
+                        <span className="att-kpi-icon" style={{ background: k.iconBg, color: k.color }}>
+                          {k.icon}
+                        </span>
+                      </div>
+                      <div className="att-kpi-value" style={{ color: k.color }}>{k.value}</div>
+                      <div className="att-kpi-note">{k.note}</div>
+                    </button>
+                  );
+                })}
               </div>
             )}
-          </div>
 
-          <div className="ad-card ad-dist">
-            <h3 className="ad-h3">Attendance split — {monthNames[currentMonth.getMonth()]}</h3>
-            <div className="ad-chart-box">
-              {distTotal > 0 ? (
+            {/* Row 3: Full-Width Attendance Calendar / List View */}
+            <div ref={calendarPanelRef} className="att-card att-cal-card attendance-table-card">
+              <div className="att-cal-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <h3 className="att-section-title">
+                    Attendance Calendar — {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}
+                  </h3>
+                  {kpiFilter && (
+                    <button
+                      type="button"
+                      className="att-badge on_duty"
+                      style={{ cursor: 'pointer', border: '1px solid #93c5fd' }}
+                      onClick={() => setKpiFilter('')}
+                    >
+                      Filter: {kpiFilter} ×
+                    </button>
+                  )}
+                </div>
+                <div className="att-cal-controls">
+                  <div className="att-view-switch" role="group" aria-label="Calendar view mode">
+                    <button
+                      type="button"
+                      className={calView === 'calendar' ? 'is-active' : ''}
+                      onClick={() => setCalView('calendar')}
+                    >
+                      Calendar View
+                    </button>
+                    <button
+                      type="button"
+                      className={calView === 'list' ? 'is-active' : ''}
+                      onClick={() => setCalView('list')}
+                    >
+                      List View
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {calView === 'calendar' ? (
                 <>
-                  <Doughnut
-                    data={statusChartData}
-                    options={{
-                      responsive: true,
-                      maintainAspectRatio: false,
-                      cutout: '68%',
-                      plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } } }
-                    }}
-                  />
-                  <div className="ad-chart-center">
-                    <strong>{workingStats.elapsedWorkingDays > 0 ? `${workingStats.attendancePercentage}%` : distTotal}</strong>
-                    <span>{workingStats.elapsedWorkingDays > 0 ? 'attendance' : 'days logged'}</span>
+                  <div className="calendar-grid">
+                    {weekDays.map(day => (
+                      <div key={day} className="calendar-weekday">{day}</div>
+                    ))}
+                    {renderCalendar()}
+                  </div>
+                  <div className="calendar-legend" style={{ gap: '12px', paddingTop: '14px' }}>
+                    {legendItems.map(([cls, label]) => (
+                      <div key={label} className="legend-item" style={{ fontSize: '12px' }}>
+                        <span className={`legend-color ${cls}`}></span>
+                        <span>{label}</span>
+                      </div>
+                    ))}
                   </div>
                 </>
               ) : (
-                <span style={{ fontSize: '12px', color: '#64748b' }}>No elapsed attendance entries for this month</span>
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569' }}>
+                        <th style={{ padding: '9px 10px' }}>Date</th>
+                        <th style={{ padding: '9px 10px' }}>Check In</th>
+                        <th style={{ padding: '9px 10px' }}>Check Out</th>
+                        <th style={{ padding: '9px 10px' }}>Hours</th>
+                        <th style={{ padding: '9px 10px' }}>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(monthlyRecords || [])
+                        .filter((r) => !kpiFilter || String(r?.status || '').toUpperCase() === kpiFilter)
+                        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+                        .map((rec, i) => (
+                          <tr
+                            key={rec.date || i}
+                            style={{ borderBottom: '1px solid #f1f5f9', cursor: 'pointer' }}
+                            onClick={() => setSelectedRecord(rec)}
+                          >
+                            <td style={{ padding: '9px 10px', fontWeight: 600 }}>{rec.date}</td>
+                            <td style={{ padding: '9px 10px' }}>{rec.checkIn ? formatTime(rec.checkIn) : '--:--'}</td>
+                            <td style={{ padding: '9px 10px' }}>{rec.checkOut ? formatTime(rec.checkOut) : '--:--'}</td>
+                            <td style={{ padding: '9px 10px', fontWeight: 600 }}>{Number(rec.workingHours || 0) > 0 ? `${Number(rec.workingHours).toFixed(1)}h` : '--'}</td>
+                            <td style={{ padding: '9px 10px' }}>
+                              <AttendanceStatusBadge status={rec.status} onSite={Boolean(rec.onSite)} isLate={Boolean(rec.isLate)} />
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
-          </div>
-        </div>
-
-        {/* KPI row - 4x2 grid */}
-        {loadingMonthly && !apiError && dashRawRecords.length === 0 ? (
-          <div className="ad-kpis">
-            {[1, 2, 3, 4, 5, 6, 7, 8].map((idx) => (
-              <div key={idx} className="attendance-skeleton" style={{ height: '94px' }} />
-            ))}
-          </div>
-        ) : (
-          <div className="ad-kpis">
-            {kpis.map((k) => (
-              <div key={k.label} className="stat-card attendance-stat ad-kpi" style={{ borderTopColor: k.color }}>
-                <div className="ad-kpi-label">{k.label}</div>
-                <div className="ad-kpi-value" style={{ color: k.color }}>{k.value}</div>
-                <div className="ad-kpi-note">{k.note}</div>
-              </div>
-            ))}
-          </div>
+          </>
         )}
 
-        {/* Left half / right half: clicking either button opens both panels */}
-        <div className="ad-split">
-          {/* LEFT HALF */}
-          <div className="ad-col">
-            <button
-              type="button"
-              className={`ad-toggle ${breakdownOpen ? 'is-open' : ''}`}
-              onClick={handleToggleBothPanels}
-              aria-expanded={breakdownOpen}
-            >
-              <span className="ad-toggle-text">
-                <strong>Working Days Breakdown</strong>
-                <small>{monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}</small>
-              </span>
-              <span className="ad-chev"><FaChevronDown size={13} /></span>
-            </button>
-
-            {breakdownOpen && (
-              <div ref={breakdownPanelRef} className="ad-card ad-panel">
-                <div className="ad-panel-head">
-                  <h3 className="ad-h3">
-                    Working days breakdown —{' '}
-                    <span key={`b-${currentMonth.getMonth()}`} className="ad-cal-title-anim" style={{ display: 'inline-block' }}>
-                      {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}
-                    </span>
-                  </h3>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button type="button" onClick={() => changeMonth(-1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }} title="Previous Month" aria-label="Previous month">
-                      <FaChevronLeft size={12} />
-                    </button>
-                    <button type="button" onClick={() => changeMonth(1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }} title="Next Month" aria-label="Next month">
-                      <FaChevronRight size={12} />
-                    </button>
-                  </div>
-                </div>
-                <div className="ad-panel-chart">
-                  <Bar
-                    key={`bar-${currentMonth.getFullYear()}-${currentMonth.getMonth()}`}
-                    data={breakdownChartData}
-                    options={{
-                      responsive: true,
-                      maintainAspectRatio: false,
-                      animation: { duration: 1100, easing: 'easeOutQuart', delay: (ctx) => (ctx.type === 'data' ? ctx.dataIndex * 90 : 0) },
-                      plugins: { legend: { display: false } },
-                      scales: { y: { beginAtZero: true, ticks: { stepSize: 2, precision: 0 } } }
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* RIGHT HALF */}
-          <div className="ad-col">
-            <button
-              type="button"
-              className={`ad-toggle ${calendarOpen ? 'is-open' : ''}`}
-              onClick={handleToggleBothPanels}
-              aria-expanded={calendarOpen}
-            >
-              <span className="ad-toggle-text">
-                <strong>Attendance Calendar</strong>
-                <small>{monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}</small>
-              </span>
-              <span className="ad-chev"><FaChevronDown size={13} /></span>
-            </button>
-
-            {calendarOpen && (
-              <div ref={calendarPanelRef} className="ad-card ad-panel attendance-table-card">
-                <div className="ad-panel-head">
-                  <h3 className="ad-h3">
-                    Attendance calendar —{' '}
-                    <span key={`t-${currentMonth.getMonth()}`} className="ad-cal-title-anim" style={{ display: 'inline-block' }}>
-                      {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}
-                    </span>
-                  </h3>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button type="button" onClick={() => changeMonth(-1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }} title="Previous Month" aria-label="Previous month">
-                      <FaChevronLeft size={12} />
-                    </button>
-                    <button type="button" onClick={() => changeMonth(1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }} title="Next Month" aria-label="Next month">
-                      <FaChevronRight size={12} />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="calendar-grid ad-cal-grid-anim" key={`cal-${currentMonth.getFullYear()}-${currentMonth.getMonth()}`}>
-                  {weekDays.map(day => (
-                    <div key={day} className="calendar-weekday" style={{ fontSize: '13px', padding: '8px', fontFamily: "'Sora', sans-serif", fontWeight: 600 }}>{day}</div>
-                  ))}
-                  {renderCalendar()}
-                </div>
-
-                {/* Legend */}
-                <div className="calendar-legend" style={{ gap: '12px', paddingTop: '16px' }}>
-                  {legendItems.map(([cls, label]) => (
-                    <div key={cls} className="legend-item" style={{ fontSize: '12px' }}>
-                      <span className={`legend-color ${cls}`}></span>
-                      <span>{label}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Scoped Team / Company Attendance Table for Admin / HR / Manager */}
-        {canViewReport && (
-          <div className="ad-card" style={{ padding: '16px 18px' }}>
+        {/* Scoped Team / Company Attendance Tab */}
+        {canViewReport && activeTab === 'team' && (
+          <div className="att-card" style={{ padding: '18px 20px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <FaUsers color="#9d174d" />
+                <FaUsers color="#2563eb" />
                 <div>
-                  <strong style={{ fontSize: '14px', color: '#0f172a' }}>Team / Company Attendance Log</strong>
+                  <strong style={{ fontSize: '14.5px', color: '#0f172a' }}>Team / Company Attendance Log</strong>
                   <div style={{ fontSize: '12px', color: '#64748b' }}>Authorized scope records from server</div>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setTeamOpen(prev => !prev)}
-                className="btn-outline-indigo"
-                style={{ padding: '7px 14px', fontSize: '12px', borderRadius: '8px' }}
+                className="att-btn-ghost"
               >
-                {teamOpen ? 'Hide Team Attendance' : 'View Team Attendance'}
+                {teamOpen ? 'Hide Team Attendance' : 'Load Team Attendance'}
               </button>
             </div>
 
@@ -1380,7 +1567,7 @@ const AttendanceDashboard = ({ user }) => {
               const filteredDepts = teamFilters.branchId
                 ? departments.filter(d => String(d.branchId || d.branch?.id || '') === String(teamFilters.branchId))
                 : departments;
-              const pageSize = 5;
+              const pageSize = teamPageSize;
               const totalTeamPages = Math.max(1, Math.ceil(teamRows.length / pageSize));
               const safeTeamPage = Math.min(teamPage, totalTeamPages);
               const pagedTeamRows = teamRows.slice((safeTeamPage - 1) * pageSize, safeTeamPage * pageSize);
@@ -1436,9 +1623,12 @@ const AttendanceDashboard = ({ user }) => {
                   </div>
 
                   {teamLoading ? (
-                    <div style={{ padding: '16px', textAlign: 'center', fontSize: '13px', color: '#64748b' }}>Loading team attendance...</div>
+                    <TableSkeleton rows={5} columns={6} />
                   ) : pagedTeamRows.length === 0 ? (
-                    <div style={{ padding: '16px', textAlign: 'center', fontSize: '13px', color: '#64748b', background: '#f8fafc', borderRadius: '10px' }}>No attendance records match the current filters.</div>
+                    <EmptyState
+                      title="No attendance records found"
+                      description="No records match the current filters. Try changing the date, branch, department, or status."
+                    />
                   ) : (
                     <>
                       <div style={{ overflowX: 'auto' }}>
@@ -1464,22 +1654,23 @@ const AttendanceDashboard = ({ user }) => {
                                 </td>
                                 <td style={{ padding: '9px 10px', fontWeight: 600 }}>{row.workingHours != null ? `${Number(row.workingHours).toFixed(1)}h` : '--'}</td>
                                 <td style={{ padding: '9px 10px' }}>
-                                  <span style={{ padding: '3px 8px', borderRadius: '999px', fontSize: '11px', fontWeight: 700, background: '#fdf2f8', color: '#9d174d' }}>
-                                    {row.status || '-'}
-                                  </span>
+                                  <StatusBadge status={row.status || '-'} />
                                 </td>
                               </tr>
                             ))}
                           </tbody>
                         </table>
                       </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', fontSize: '12px', color: '#64748b' }}>
-                        <span>Showing {(safeTeamPage - 1) * pageSize + 1}–{Math.min(safeTeamPage * pageSize, teamRows.length)} of {teamRows.length}</span>
-                        <div style={{ display: 'flex', gap: '6px' }}>
-                          <button type="button" disabled={safeTeamPage <= 1} onClick={() => setTeamPage(p => Math.max(1, p - 1))} className="calendar-nav-btn" style={{ padding: '4px 10px', fontSize: '12px' }}>Prev</button>
-                          <button type="button" disabled={safeTeamPage >= totalTeamPages} onClick={() => setTeamPage(p => Math.min(totalTeamPages, p + 1))} className="calendar-nav-btn" style={{ padding: '4px 10px', fontSize: '12px' }}>Next</button>
-                        </div>
-                      </div>
+                      <Pagination
+                        page={safeTeamPage}
+                        pageSize={pageSize}
+                        totalItems={teamRows.length}
+                        onPageChange={(nextPage) => setTeamPage(nextPage)}
+                        onPageSizeChange={(nextSize) => {
+                          setTeamPageSize(nextSize);
+                          setTeamPage(1);
+                        }}
+                      />
                     </>
                   )}
                 </div>
@@ -1487,6 +1678,14 @@ const AttendanceDashboard = ({ user }) => {
             })()}
           </div>
         )}
+
+        <AttendanceDetailsDrawer
+          record={selectedRecord}
+          employeeName={user?.fullName || user?.name || ''}
+          shiftName={activeShift?.name || ''}
+          onClose={() => setSelectedRecord(null)}
+          formatTime={formatTime}
+        />
 
         {showEarlyConfirmModal && (
           <div className="emp-modal-overlay ad-modal">

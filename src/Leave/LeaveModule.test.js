@@ -1,6 +1,14 @@
 import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import axios from 'axios';
+
+jest.mock(
+  'react-router-dom',
+  () => ({
+    useNavigate: () => jest.fn(),
+  }),
+  { virtual: true }
+);
 import LeaveManagement from './LeaveManagement';
 import LeaveDashboard from './LeaveDashboard';
 import LeavePolicy from './LeavePolicy';

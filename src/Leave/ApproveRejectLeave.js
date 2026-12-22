@@ -168,8 +168,8 @@ const ApproveRejectLeave = ({ user }) => {
             {isReadOnlyAdmin
               ? 'Admin overview is read-only for leave approvals'
               : role === 'MANAGER'
-              ? 'Workflow: Step 1 Manager Approval → Step 2 HR Final Approval'
-              : 'Workflow: Step 2 Final Approval (updates balance & Attendance)'}
+              ? 'Workflow: Employee 2-level (Manager → HR) • HR leave 1-level (Manager Final)'
+              : 'Workflow: Employee Step 2 Final • Manager leave 1-level (HR Final) — updates balance & Attendance'}
           </p>
         </div>
 

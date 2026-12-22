@@ -343,34 +343,59 @@ export const fetchAuthorizedTaskSummary = async (user = null) => {
     { poolLoaded: Boolean(empPool?.loaded) }
   );
 
-  const uniqueForSubs = flattenUniqueTasks(scopedTasks);
-  const subResults = await Promise.allSettled(
-    uniqueForSubs.slice(0, 60).map(t =>
-      fetch(API_ENDPOINTS.GET_TASK_SUBMISSIONS(t.id), { headers })
-        .then(r => (r.ok ? r.json().catch(() => null) : null))
-        .then(d => {
-          const body = unwrapResponse(d);
-          if (Array.isArray(body)) return body;
-          return extractArray(d);
-        })
-    )
-  );
-
   const { myIds } = getMyOrgScope(empPool?.scopedEmployees || [], currentUser);
   const subMap = new Map();
-  subResults.forEach(res => {
-    if (res.status !== 'fulfilled') return;
-    res.value.forEach(item => {
-      if (!item || item.id == null) return;
-      if (isEmployee && item.employeeId != null && myIds.size > 0 && !myIds.has(String(item.employeeId))) {
-        return;
-      }
-      subMap.set(String(item.id), {
-        ...item,
-        employeeName: cleanPersonName(item.employeeName),
+
+  let loadedBulk = false;
+  try {
+    const bulkRes = await fetch(API_ENDPOINTS.GET_AUTHORIZED_SUBMISSIONS, { headers });
+    const bulkJson = bulkRes.ok ? await bulkRes.json().catch(() => null) : null;
+    if (bulkRes.ok && !(typeof bulkJson?.status === 'number' && bulkJson.status >= 400)) {
+      const body = unwrapResponse(bulkJson);
+      const arr = Array.isArray(body) ? body : extractArray(bulkJson);
+      arr.forEach(item => {
+        if (!item || item.id == null) return;
+        if (isEmployee && item.employeeId != null && myIds.size > 0 && !myIds.has(String(item.employeeId))) {
+          return;
+        }
+        subMap.set(String(item.id), {
+          ...item,
+          employeeName: cleanPersonName(item.employeeName),
+        });
+      });
+      loadedBulk = true;
+    }
+  } catch {
+    loadedBulk = false;
+  }
+
+  if (!loadedBulk) {
+    const uniqueForSubs = flattenUniqueTasks(scopedTasks);
+    const subResults = await Promise.allSettled(
+      uniqueForSubs.slice(0, 60).map(t =>
+        fetch(API_ENDPOINTS.GET_TASK_SUBMISSIONS(t.id), { headers })
+          .then(r => (r.ok ? r.json().catch(() => null) : null))
+          .then(d => {
+            const body = unwrapResponse(d);
+            if (Array.isArray(body)) return body;
+            return extractArray(d);
+          })
+      )
+    );
+    subResults.forEach(res => {
+      if (res.status !== 'fulfilled') return;
+      res.value.forEach(item => {
+        if (!item || item.id == null) return;
+        if (isEmployee && item.employeeId != null && myIds.size > 0 && !myIds.has(String(item.employeeId))) {
+          return;
+        }
+        subMap.set(String(item.id), {
+          ...item,
+          employeeName: cleanPersonName(item.employeeName),
+        });
       });
     });
-  });
+  }
 
   const submissions = [...subMap.values()];
   const badges = computeRoleNavBadges(

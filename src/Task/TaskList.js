@@ -108,7 +108,7 @@ export default function TaskList({ user }) {
   const isEmployee = userRole === 'Employee';
   const isAdmin    = userRole === 'Admin';
   const isManager  = userRole === 'Manager';
-  const canCreate  = ['Admin', 'Hr', 'Manager'].includes(userRole);
+  const canCreate  = ['Admin', 'Manager'].includes(userRole);
 
   const [tasks,             setTasks]             = useState([]);
   const [branches,          setBranches]          = useState([]);

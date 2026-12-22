@@ -134,9 +134,9 @@ export const unwrapResponse = (data) => {
 
 export const TASK_UPDATED_EVENT = 'hrms_task_updated';
 
-export const notifyTaskDataChanged = () => {
+export const notifyTaskDataChanged = (source = null) => {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(TASK_UPDATED_EVENT));
+    window.dispatchEvent(new CustomEvent(TASK_UPDATED_EVENT, { detail: { source } }));
   }
 };
 

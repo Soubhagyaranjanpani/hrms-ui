@@ -422,94 +422,184 @@ const HolidayManagement = () => {
                         </div>
                     </div>
 
-                    {/* Stats Cards – Centered (icon above value) */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px', marginBottom: '24px' }}>
-                        <div className="stat-card" style={{ padding: '20px 16px', background: 'var(--card-bg)', border: '1px solid var(--border-light)', borderRadius: '18px', display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
-                            <div style={{ width: 44, height: 44, borderRadius: 12, background: '#ede9fe', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 12, color: '#6366f1', fontSize: 20 }}><FaCalendarAlt /></div>
-                            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: "'Sora', sans-serif" }}>Total Holidays</div>
-                            <div style={{ fontSize: 32, fontWeight: 700, fontFamily: "'Sora', sans-serif", lineHeight: 1.2, marginTop: 4 }}>{stats.total}</div>
-                            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>All holidays</div>
-                        </div>
-                        <div className="stat-card" style={{ padding: '20px 16px', background: 'var(--card-bg)', border: '1px solid var(--border-light)', borderRadius: '18px', display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
-                            <div style={{ width: 44, height: 44, borderRadius: 12, background: '#d1fae5', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 12, color: '#10b981', fontSize: 20 }}><FaCalendarAlt /></div>
-                            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: "'Sora', sans-serif" }}>Upcoming</div>
-                            <div style={{ fontSize: 32, fontWeight: 700, fontFamily: "'Sora', sans-serif", lineHeight: 1.2, marginTop: 4 }}>{stats.upcoming}</div>
-                            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Yet to come</div>
-                        </div>
-                        <div className="stat-card" style={{ padding: '20px 16px', background: 'var(--card-bg)', border: '1px solid var(--border-light)', borderRadius: '18px', display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
-                            <div style={{ width: 44, height: 44, borderRadius: 12, background: '#fef3c7', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 12, color: '#f59e0b', fontSize: 20 }}><FaCalendarAlt /></div>
-                            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: "'Sora', sans-serif" }}>Today</div>
-                            <div style={{ fontSize: 32, fontWeight: 700, fontFamily: "'Sora', sans-serif", lineHeight: 1.2, marginTop: 4 }}>{stats.todayCount}</div>
-                            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Current holiday</div>
-                        </div>
-                        <div className="stat-card" style={{ padding: '20px 16px', background: 'var(--card-bg)', border: '1px solid var(--border-light)', borderRadius: '18px', display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
-                            <div style={{ width: 44, height: 44, borderRadius: 12, background: '#fee2e2', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 12, color: '#ef4444', fontSize: 20 }}><FaCalendarAlt /></div>
-                            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: "'Sora', sans-serif" }}>Passed</div>
-                            <div style={{ fontSize: 32, fontWeight: 700, fontFamily: "'Sora', sans-serif", lineHeight: 1.2, marginTop: 4 }}>{stats.passed}</div>
-                            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Already passed</div>
-                        </div>
-                    </div>
-
-                    {/* Calendar View */}
-                    {displayMode === 'calendar' && (
-                        <>
-                            <div className="attendance-table-card" style={{ overflow: 'visible', marginBottom: '24px' }}>
-                                <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
-                                    <div>
-                                        <h3 style={{ fontSize: '16px', fontWeight: '600', color: 'var(--text-primary)', fontFamily: "'Sora', sans-serif" }}>Holiday Calendar</h3>
-                                        <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>{monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}</p>
+                    {/* Production-Level KPI Stats Cards */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '14px', marginBottom: '20px' }}>
+                        {[
+                            { label: 'TOTAL HOLIDAYS', value: stats.total, sub: 'All holidays in calendar', color: '#4f46e5', softBg: '#eef2ff' },
+                            { label: 'UPCOMING', value: stats.upcoming, sub: 'Yet to come', color: '#059669', softBg: '#ecfdf5' },
+                            { label: 'TODAY', value: stats.todayCount, sub: 'Current holiday', color: '#d97706', softBg: '#fffbeb' },
+                            { label: 'PASSED', value: stats.passed, sub: 'Already passed', color: '#dc2626', softBg: '#fef2f2' },
+                        ].map((card) => (
+                            <div
+                                key={card.label}
+                                style={{
+                                    background: '#ffffff',
+                                    border: '1px solid #e2e8f0',
+                                    borderRadius: '14px',
+                                    padding: '16px 18px',
+                                    display: 'flex',
+                                    alignItems: 'flex-start',
+                                    justifyContent: 'space-between',
+                                    gap: '12px',
+                                    boxShadow: '0 1px 3px rgba(15,23,42,0.04), 0 4px 12px rgba(15,23,42,0.03)',
+                                }}
+                            >
+                                <div>
+                                    <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', letterSpacing: '0.05em' }}>
+                                        {card.label}
                                     </div>
-                                    <div style={{ display: 'flex', gap: '8px' }}>
-                                        <button onClick={() => changeMonth(-1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }}><FaChevronLeft size={12} /></button>
-                                        <button onClick={() => changeMonth(1)} className="calendar-nav-btn" style={{ padding: '6px 10px' }}><FaChevronRight size={12} /></button>
+                                    <div style={{ fontSize: '28px', fontWeight: 800, color: card.label === 'TOTAL HOLIDAYS' ? '#0f172a' : card.color, lineHeight: 1.15, marginTop: '6px', fontVariantNumeric: 'tabular-nums' }}>
+                                        {card.value}
+                                    </div>
+                                    <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '4px' }}>
+                                        {card.sub}
                                     </div>
                                 </div>
-                                <div style={{ padding: '20px' }}>
-                                    <div className="calendar-grid">
-                                        {weekDays.map(day => <div key={day} className="calendar-weekday" style={{ fontSize: '13px', padding: '8px', fontFamily: "'Sora', sans-serif", fontWeight: 600 }}>{day}</div>)}
-                                        {renderCalendar()}
+                                <div style={{ width: 38, height: 38, borderRadius: 10, background: card.softBg, display: 'flex', alignItems: 'center', justifyContent: 'center', color: card.color, flexShrink: 0 }}>
+                                    <FaCalendarAlt size={16} />
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+
+                    {/* Calendar View (Side-by-Side Calendar + Upcoming Holidays) */}
+                    {displayMode === 'calendar' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.55fr) minmax(300px, 1fr)', gap: '18px', alignItems: 'start' }}>
+                            <div
+                                className="attendance-table-card"
+                                style={{
+                                    overflow: 'hidden',
+                                    background: '#ffffff',
+                                    border: '1px solid #e2e8f0',
+                                    borderRadius: '16px',
+                                    boxShadow: '0 1px 3px rgba(15,23,42,0.04), 0 6px 20px rgba(15,23,42,0.03)',
+                                    padding: 0,
+                                }}
+                            >
+                                <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                        <h3 style={{ fontSize: '16px', fontWeight: 700, color: '#0f172a', margin: 0 }}>Holiday Calendar</h3>
+                                        <span style={{ fontSize: '12px', fontWeight: 700, color: '#9d174d', background: '#fdf2f8', border: '1px solid #fbcfe8', padding: '3px 11px', borderRadius: '999px' }}>
+                                            {monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}
+                                        </span>
                                     </div>
-                                    <div className="calendar-legend" style={{ gap: '12px', paddingTop: '16px' }}>
-                                        <div className="legend-item"><span className="legend-color holiday-color"></span><span>Holiday</span></div>
-                                        <div className="legend-item"><span className="legend-color today-color"></span><span>Today</span></div>
-                                        <div className="legend-item"><span className="legend-color future-color"></span><span>Future Date</span></div>
+                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#f8fafc', padding: '3px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                                        <button type="button" onClick={() => changeMonth(-1)} className="calendar-nav-btn" style={{ border: 'none', background: 'transparent', padding: '5px 10px', fontSize: '12px', fontWeight: 600 }}>
+                                            <FaChevronLeft size={10} /> Prev
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setCurrentMonth(new Date())}
+                                            className="calendar-nav-btn"
+                                            style={{ border: 'none', background: '#fff', color: '#9d174d', fontWeight: 700, padding: '5px 11px', borderRadius: '7px', fontSize: '12px', boxShadow: '0 1px 2px rgba(15,23,42,0.06)' }}
+                                        >
+                                            Today
+                                        </button>
+                                        <button type="button" onClick={() => changeMonth(1)} className="calendar-nav-btn" style={{ border: 'none', background: 'transparent', padding: '5px 10px', fontSize: '12px', fontWeight: 600 }}>
+                                            Next <FaChevronRight size={10} />
+                                        </button>
+                                    </div>
+                                </div>
+                                <div style={{ padding: '10px 20px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', fontWeight: 600, color: '#334155', background: '#fff', border: '1px solid #e2e8f0', borderRadius: '999px', padding: '3px 10px' }}>
+                                        <span className="legend-color holiday-color" style={{ width: '9px', height: '9px', borderRadius: '999px' }}></span>Holiday
+                                    </span>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', fontWeight: 600, color: '#334155', background: '#fff', border: '1px solid #e2e8f0', borderRadius: '999px', padding: '3px 10px' }}>
+                                        <span className="legend-color today-color" style={{ width: '9px', height: '9px', borderRadius: '999px' }}></span>Today
+                                    </span>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', fontWeight: 600, color: '#334155', background: '#fff', border: '1px solid #e2e8f0', borderRadius: '999px', padding: '3px 10px' }}>
+                                        <span className="legend-color future-color" style={{ width: '9px', height: '9px', borderRadius: '999px' }}></span>Future Date
+                                    </span>
+                                </div>
+                                <div style={{ padding: '16px 20px' }}>
+                                    <div className="calendar-grid">
+                                        {weekDays.map(day => (
+                                            <div key={day} className="calendar-weekday" style={{ fontSize: '11.5px', padding: '6px 4px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                                                {day}
+                                            </div>
+                                        ))}
+                                        {renderCalendar()}
                                     </div>
                                 </div>
                             </div>
 
-                            {/* Upcoming Holidays Preview */}
-                            {upcomingHolidays.length > 0 && (
-                                <div className="emp-table-card">
-                                    <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-light)' }}>
-                                        <h3 style={{ fontSize: '16px', fontWeight: '600', fontFamily: "'Sora', sans-serif" }}>Upcoming Holidays</h3>
-                                    </div>
-                                    <div style={{ padding: '16px 20px' }}>
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                            {upcomingHolidays.map((holiday, idx) => {
+                            {/* Upcoming Holidays Side Card */}
+                            <div
+                                className="emp-table-card"
+                                style={{
+                                    borderRadius: '16px',
+                                    overflow: 'hidden',
+                                    border: '1px solid #e2e8f0',
+                                    boxShadow: '0 1px 3px rgba(15,23,42,0.04), 0 6px 20px rgba(15,23,42,0.03)',
+                                }}
+                            >
+                                <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: '#0f172a' }}>Upcoming Holidays</h3>
+                                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#059669', background: '#ecfdf5', padding: '2px 9px', borderRadius: '999px' }}>
+                                        {upcomingHolidays.length}
+                                    </span>
+                                </div>
+                                <div style={{ padding: '14px 16px' }}>
+                                    {upcomingHolidays.length > 0 ? (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                                            {upcomingHolidays.map((holiday) => {
                                                 const dateObj = new Date(holiday.date);
                                                 const dayName = dateObj.toLocaleDateString('en-US', { weekday: 'long' });
                                                 const daysUntil = Math.ceil((dateObj - new Date()) / (1000 * 60 * 60 * 24));
                                                 return (
-                                                    <div key={holiday.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', background: daysUntil === 0 ? '#fef3c7' : '#f9fafb', borderRadius: '10px', border: '1px solid #e5e7eb' }}>
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                                            <div style={{ width: 40, height: 40, borderRadius: 10, background: daysUntil === 0 ? '#fbbf24' : '#ede9fe', display: 'flex', alignItems: 'center', justifyContent: 'center', color: daysUntil === 0 ? '#fff' : '#6366f1' }}><FaGift size={18} /></div>
-                                                            <div><div style={{ fontWeight: 600 }}>{holiday.name}</div><div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{formatDate(holiday.date)} • {dayName}</div></div>
+                                                    <div
+                                                        key={holiday.id}
+                                                        style={{
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'space-between',
+                                                            gap: '10px',
+                                                            padding: '12px 14px',
+                                                            background: daysUntil === 0 ? '#fffbeb' : '#f8fafc',
+                                                            borderRadius: '12px',
+                                                            border: daysUntil === 0 ? '1px solid #fcd34d' : '1px solid #e2e8f0',
+                                                        }}
+                                                    >
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                                                            <div style={{ width: 38, height: 38, borderRadius: 10, background: daysUntil === 0 ? '#f59e0b' : '#eef2ff', display: 'flex', alignItems: 'center', justifyContent: 'center', color: daysUntil === 0 ? '#fff' : '#4f46e5', flexShrink: 0 }}>
+                                                                <FaGift size={16} />
+                                                            </div>
+                                                            <div style={{ minWidth: 0 }}>
+                                                                <div style={{ fontWeight: 700, fontSize: '13.5px', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                                    {holiday.name}
+                                                                </div>
+                                                                <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                                                                    {formatDate(holiday.date)} • {dayName}
+                                                                </div>
+                                                            </div>
                                                         </div>
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                            {daysUntil === 0 ? <span style={{ background: '#fbbf24', color: '#fff', padding: '4px 10px', borderRadius: '20px', fontSize: 12, fontWeight: 500 }}>Today! 🎉</span> : <span style={{ background: '#e0e7ff', color: '#4f46e5', padding: '4px 10px', borderRadius: '20px', fontSize: 12, fontWeight: 500 }}>{daysUntil} day{daysUntil !== 1 ? 's' : ''} left</span>}
-                                                            <div className="emp-actions">
-                                                                <button className="emp-act emp-act--edit" onClick={() => handleEdit(holiday)}><FaEdit size={12} /></button>
-                                                                <button className="emp-act emp-act--del" onClick={() => confirmDelete(holiday)}><FaTrashAlt size={12} /></button>
+                                                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px', flexShrink: 0 }}>
+                                                            {daysUntil === 0 ? (
+                                                                <span style={{ background: '#f59e0b', color: '#fff', padding: '3px 9px', borderRadius: '999px', fontSize: '11px', fontWeight: 700 }}>
+                                                                    Today! 🎉
+                                                                </span>
+                                                            ) : (
+                                                                <span style={{ background: '#eef2ff', color: '#4f46e5', padding: '3px 9px', borderRadius: '999px', fontSize: '11px', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                                                                    {daysUntil} day{daysUntil !== 1 ? 's' : ''} left
+                                                                </span>
+                                                            )}
+                                                            <div className="emp-actions" style={{ gap: '4px' }}>
+                                                                <button className="emp-act emp-act--edit" onClick={() => handleEdit(holiday)}><FaEdit size={11} /></button>
+                                                                <button className="emp-act emp-act--del" onClick={() => confirmDelete(holiday)}><FaTrashAlt size={11} /></button>
                                                             </div>
                                                         </div>
                                                     </div>
                                                 );
                                             })}
                                         </div>
-                                    </div>
+                                    ) : (
+                                        <div style={{ textAlign: 'center', padding: '24px 12px', color: '#64748b', fontSize: '12.5px' }}>
+                                            No upcoming holidays remaining.
+                                        </div>
+                                    )}
                                 </div>
-                            )}
-                        </>
+                            </div>
+                        </div>
                     )}
 
                     {/* Table View */}

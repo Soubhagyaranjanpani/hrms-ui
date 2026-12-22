@@ -26,6 +26,7 @@ import LoadingSpinner from '../components/LoadingSpinner';
 import {
   LEAVE_API,
   getLeaveAuthHeaders,
+  getNormalizedLeaveRole,
   unwrapApiData,
   extractApiErrorMessage,
   formatLeaveStatusLabel,
@@ -105,7 +106,10 @@ const LeaveManagement = ({ user }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [page, setPage] = useState(0);
-  const [size] = useState(5);
+  const [size, setSize] = useState(5);
+  const [balancePage, setBalancePage] = useState(0);
+  const BALANCE_PAGE_SIZE = 5;
+  const currentUserRole = getNormalizedLeaveRole(user);
 
   const [formData, setFormData] = useState(INITIAL_FORM);
   const [errors, setErrors] = useState({});
@@ -617,8 +621,14 @@ const LeaveManagement = ({ user }) => {
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <FaUserTie color="var(--accent-indigo)" size={16} />
             <div style={{ fontSize: '13px' }}>
-              <span style={{ color: 'var(--text-muted)' }}>Reporting Manager: </span>
-              <strong>{balanceSummary.reportingManagerName || 'Not Assigned'}</strong>
+              <span style={{ color: 'var(--text-muted)' }}>
+                {currentUserRole === 'MANAGER' ? 'Approval Routed To: ' : 'Reporting Manager: '}
+              </span>
+              <strong>
+                {currentUserRole === 'MANAGER'
+                  ? 'HR (1-Level Final)'
+                  : balanceSummary.reportingManagerName || 'Not Assigned'}
+              </strong>
             </div>
           </div>
           <div style={{ fontSize: '13px' }}>
@@ -809,9 +819,17 @@ const LeaveManagement = ({ user }) => {
                   }}
                 >
                   <div>
-                    <div className="lm-readonly-label">REPORTING MANAGER (READ-ONLY)</div>
+                    <div className="lm-readonly-label">
+                      {currentUserRole === 'MANAGER'
+                        ? 'APPROVAL ROUTED TO (1-LEVEL)'
+                        : currentUserRole === 'HR'
+                        ? 'REPORTING MANAGER (1-LEVEL FINAL)'
+                        : 'REPORTING MANAGER (READ-ONLY)'}
+                    </div>
                     <div style={{ fontSize: '13px', fontWeight: 700, marginTop: '2px' }}>
-                      {preview?.reportingManagerName || balanceSummary?.reportingManagerName || 'Not Assigned'}
+                      {currentUserRole === 'MANAGER'
+                        ? 'HR Reviewer (Final Approval)'
+                        : preview?.reportingManagerName || balanceSummary?.reportingManagerName || 'Not Assigned'}
                     </div>
                   </div>
                   <div>
@@ -1237,89 +1255,175 @@ const LeaveManagement = ({ user }) => {
           </div>
 
           {/* My Balance Section */}
-          <div className="emp-table-card" style={{ marginBottom: '22px' }}>
-            <div
-              style={{
-                padding: '14px 18px',
-                borderBottom: '1px solid var(--border-light)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: '8px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <FaWallet color="var(--accent-indigo)" />
-                <h2 style={{ fontSize: '16px', fontWeight: 700, margin: 0 }}>
-                  My Balance ({balanceSummary?.year || new Date().getFullYear()})
-                </h2>
-              </div>
-              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                Read-only balances computed from active policy & approved requests
-              </span>
-            </div>
+          {(() => {
+            const allBalances = balanceSummary?.balances || [];
+            const balanceTotal = allBalances.length;
+            const balanceTotalPages = Math.max(1, Math.ceil(balanceTotal / BALANCE_PAGE_SIZE));
+            const safeBalancePage = Math.min(balancePage, balanceTotalPages - 1);
+            const visibleBalances = allBalances.slice(
+              safeBalancePage * BALANCE_PAGE_SIZE,
+              safeBalancePage * BALANCE_PAGE_SIZE + BALANCE_PAGE_SIZE
+            );
+            return (
+              <div className="emp-table-card" style={{ marginBottom: '22px', borderRadius: '14px', overflow: 'hidden' }}>
+                <div
+                  style={{
+                    padding: '14px 18px',
+                    borderBottom: '1px solid var(--border-light)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <FaWallet color="var(--accent-indigo)" />
+                    <h2 style={{ fontSize: '16px', fontWeight: 700, margin: 0 }}>
+                      My Balance ({balanceSummary?.year || new Date().getFullYear()})
+                    </h2>
+                    {balanceTotal > 0 && (
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          color: '#9d174d',
+                          background: '#fdf2f8',
+                          padding: '2px 9px',
+                          borderRadius: '999px',
+                        }}
+                      >
+                        {balanceTotal} types
+                      </span>
+                    )}
+                  </div>
+                  <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                    Read-only balances computed from active policy & approved requests
+                  </span>
+                </div>
 
-            <div className="emp-table-wrap">
-              <table className="emp-table">
-                <thead>
-                  <tr>
-                    <th>Leave Type</th>
-                    <th>Auto-Calc (From Joining)</th>
-                    <th>Entitlement</th>
-                    <th>Carried Balance</th>
-                    <th>Leaves Used</th>
-                    <th>Available Balance</th>
-                    <th>Policy</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(balanceSummary?.balances || []).length > 0 ? (
-                    balanceSummary.balances.map((b) => (
-                      <tr key={b.leaveTypeId} className="emp-row">
-                        <td style={{ fontWeight: 600 }}>{formatLeaveTypeLabel(b.leaveTypeName)}</td>
-                        <td style={{ fontSize: '12px', color: '#0369a1', fontWeight: 600 }}>
-                          {b.autoCalculatedFromJoining != null
-                            ? `${Number(b.autoCalculatedFromJoining).toFixed(2)}d`
-                            : '—'}
-                        </td>
-                        <td>{Number(b.totalAllocated || 0).toFixed(2)}</td>
-                        <td>{Number(b.carriedForward || 0).toFixed(2)}</td>
-                        <td>{Number(b.used || 0).toFixed(2)}</td>
-                        <td style={{ fontWeight: 700, color: 'var(--accent-indigo)' }}>
-                          {Number(b.remaining || 0).toFixed(2)}
-                        </td>
-                        <td>
-                          <span
-                            className="emp-pill"
-                            style={{
-                              background: b.hasActivePolicy ? '#d1fae5' : '#fef3c7',
-                              color: b.hasActivePolicy ? '#065f46' : '#92400e',
-                            }}
-                          >
-                            {b.hasActivePolicy
-                              ? b.allowHalfDay
-                                ? 'Active (Half-Day OK)'
-                                : 'Active'
-                              : 'No Active Policy'}
-                          </span>
-                        </td>
+                <div className="emp-table-wrap">
+                  <table className="emp-table">
+                    <thead>
+                      <tr>
+                        <th>Leave Type</th>
+                        <th>Auto-Calc (From Joining)</th>
+                        <th>Entitlement</th>
+                        <th>Carried Balance</th>
+                        <th>Leaves Used</th>
+                        <th>Available Balance</th>
+                        <th>Policy</th>
                       </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td colSpan="7" className="emp-empty">
-                        <div className="emp-empty-inner">
-                          <p>No leave balances initialized for {balanceSummary?.year || new Date().getFullYear()}</p>
-                          <small>Contact HR if your leave balances have not been allocated yet</small>
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                    </thead>
+                    <tbody>
+                      {visibleBalances.length > 0 ? (
+                        visibleBalances.map((b) => (
+                          <tr key={b.leaveTypeId} className="emp-row">
+                            <td style={{ fontWeight: 600 }}>{formatLeaveTypeLabel(b.leaveTypeName)}</td>
+                            <td style={{ fontSize: '12px', color: '#0369a1', fontWeight: 600 }}>
+                              {b.autoCalculatedFromJoining != null
+                                ? `${Number(b.autoCalculatedFromJoining).toFixed(2)}d`
+                                : '—'}
+                            </td>
+                            <td>{Number(b.totalAllocated || 0).toFixed(2)}</td>
+                            <td>{Number(b.carriedForward || 0).toFixed(2)}</td>
+                            <td>{Number(b.used || 0).toFixed(2)}</td>
+                            <td style={{ fontWeight: 700, color: 'var(--accent-indigo)' }}>
+                              {Number(b.remaining || 0).toFixed(2)}
+                            </td>
+                            <td>
+                              <span
+                                className="emp-pill"
+                                style={{
+                                  background: b.hasActivePolicy ? '#d1fae5' : '#fef3c7',
+                                  color: b.hasActivePolicy ? '#065f46' : '#92400e',
+                                }}
+                              >
+                                {b.hasActivePolicy
+                                  ? b.allowHalfDay
+                                    ? 'Active (Half-Day OK)'
+                                    : 'Active'
+                                  : 'No Active Policy'}
+                              </span>
+                            </td>
+                          </tr>
+                        ))
+                      ) : (
+                        <tr>
+                          <td colSpan="7" className="emp-empty">
+                            <div className="emp-empty-inner">
+                              <p>No leave balances initialized for {balanceSummary?.year || new Date().getFullYear()}</p>
+                              <small>Contact HR if your leave balances have not been allocated yet</small>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {balanceTotal > BALANCE_PAGE_SIZE && (
+                  <div
+                    className="emp-pagination"
+                    style={{
+                      padding: '12px 18px',
+                      borderTop: '1px solid var(--border-light)',
+                      background: '#fafafa',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '10px',
+                    }}
+                  >
+                    <span className="emp-page-info" style={{ fontSize: '12.5px', color: '#475569' }}>
+                      Showing <strong>{safeBalancePage * BALANCE_PAGE_SIZE + 1}</strong>–
+                      <strong>{Math.min((safeBalancePage + 1) * BALANCE_PAGE_SIZE, balanceTotal)}</strong> of{' '}
+                      <strong>{balanceTotal}</strong> leave types
+                    </span>
+                    <div className="emp-page-controls" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <button
+                        type="button"
+                        className="emp-page-btn"
+                        disabled={safeBalancePage === 0}
+                        onClick={() => setBalancePage((p) => Math.max(0, p - 1))}
+                      >
+                        ← Prev
+                      </button>
+                      {Array.from({ length: balanceTotalPages }, (_, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          className="emp-page-btn"
+                          onClick={() => setBalancePage(i)}
+                          style={
+                            i === safeBalancePage
+                              ? {
+                                  background: '#9d174d',
+                                  color: '#fff',
+                                  borderColor: '#9d174d',
+                                  fontWeight: 700,
+                                }
+                              : undefined
+                          }
+                        >
+                          {i + 1}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="emp-page-btn"
+                        disabled={safeBalancePage + 1 >= balanceTotalPages}
+                        onClick={() => setBalancePage((p) => Math.min(balanceTotalPages - 1, p + 1))}
+                      >
+                        Next →
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Summary Cards */}
           <div
@@ -1449,11 +1553,19 @@ const LeaveManagement = ({ user }) => {
                         leave.status === 'REJECTED'
                           ? leave.rejectionReason || 'Rejected'
                           : leave.status === 'PENDING'
-                          ? `Step 1/2: Manager (${leave.currentApproverName || 'Assigned Manager'})`
+                          ? currentUserRole === 'MANAGER'
+                            ? `Step 1/1: HR (${leave.currentApproverName || 'Assigned HR'})`
+                            : currentUserRole === 'HR'
+                            ? `Step 1/1: Manager (${leave.currentApproverName || 'Assigned Manager'})`
+                            : `Step 1/2: Manager (${leave.currentApproverName || 'Assigned Manager'})`
                           : leave.status === 'PENDING_L2'
                           ? `Step 2/2: HR (${leave.currentApproverName || 'Assigned HR'})`
                           : leave.status === 'APPROVED'
-                          ? 'Completed (Manager & HR Approved)'
+                          ? currentUserRole === 'MANAGER'
+                            ? 'Completed (HR Approved)'
+                            : currentUserRole === 'HR'
+                            ? 'Completed (Manager Approved)'
+                            : 'Completed (Manager & HR Approved)'
                           : leave.reason || '-';
                       return (
                         <tr key={leave.leaveId || idx} className="emp-row">
@@ -1514,20 +1626,82 @@ const LeaveManagement = ({ user }) => {
               </table>
             </div>
 
-            {totalPages > 1 && (
-              <div className="emp-pagination">
-                <span className="emp-page-info">
-                  Showing {safePage * size + 1}–{Math.min((safePage + 1) * size, totalElements)} of {totalElements} requests
-                </span>
-                <div className="emp-page-controls">
+            {totalElements > 0 && (
+              <div
+                className="emp-pagination"
+                style={{
+                  padding: '12px 18px',
+                  borderTop: '1px solid var(--border-light)',
+                  background: '#fafafa',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                  <span className="emp-page-info" style={{ fontSize: '12.5px', color: '#475569' }}>
+                    Showing <strong>{safePage * size + 1}</strong>–
+                    <strong>{Math.min((safePage + 1) * size, totalElements)}</strong> of{' '}
+                    <strong>{totalElements}</strong> request{totalElements === 1 ? '' : 's'}
+                  </span>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#64748b' }}>
+                    Rows:
+                    <select
+                      aria-label="Requests per page"
+                      value={size}
+                      onChange={(e) => {
+                        setSize(Number(e.target.value));
+                        setPage(0);
+                      }}
+                      style={{
+                        border: '1px solid #cbd5e1',
+                        borderRadius: '6px',
+                        padding: '3px 6px',
+                        fontSize: '12px',
+                        background: '#fff',
+                        color: '#0f172a',
+                      }}
+                    >
+                      <option value={5}>5</option>
+                      <option value={10}>10</option>
+                      <option value={20}>20</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="emp-page-controls" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <button
+                    type="button"
                     className="emp-page-btn"
                     disabled={safePage === 0}
                     onClick={() => setPage((p) => Math.max(0, p - 1))}
                   >
                     ← Prev
                   </button>
+                  {Array.from({ length: totalPages }, (_, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      className="emp-page-btn"
+                      onClick={() => setPage(i)}
+                      style={
+                        i === safePage
+                          ? {
+                              background: '#9d174d',
+                              color: '#fff',
+                              borderColor: '#9d174d',
+                              fontWeight: 700,
+                            }
+                          : undefined
+                      }
+                    >
+                      {i + 1}
+                    </button>
+                  ))}
                   <button
+                    type="button"
                     className="emp-page-btn"
                     disabled={safePage + 1 >= totalPages}
                     onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}

@@ -48,6 +48,7 @@ export const API_ENDPOINTS = {
   // ── Attendance ──────────────────────────────
 
   CHECK_IN: `${BASE_URL}/api/attendance/check-in`,
+  CHECK_IN_ELIGIBILITY: `${BASE_URL}/api/attendance/check-in-eligibility`,
   CHECK_OUT: `${BASE_URL}/api/attendance/check-out`,
   GET_MY_ATTENDANCE: `${BASE_URL}/api/attendance/my`,
   GET_SUMMARY: `${BASE_URL}/api/attendance/summary`,
@@ -182,6 +183,12 @@ export const API_ENDPOINTS = {
   UPDATE_TASK: (id) =>
     `${BASE_URL}/api/tasks/${id}`,
 
+  DELETE_TASK: (id, permanent = false) =>
+    `${BASE_URL}/api/tasks/${id}${permanent ? '?permanent=true' : ''}`,
+
+  PERMANENT_DELETE_TASK: (id) =>
+    `${BASE_URL}/api/tasks/${id}/permanent`,
+
   CREATE_SUBTASK: (id) =>
     `${BASE_URL}/api/tasks/${id}/subtasks`,
 
@@ -208,8 +215,13 @@ export const API_ENDPOINTS = {
   GET_TASK_ASSIGNEES:
     `${BASE_URL}/api/tasks/assignees`,
 
-  GET_DEPARTMENT_ASSIGNEES: (departmentId) =>
-    `${BASE_URL}/api/tasks/assignees?departmentId=${departmentId}`,
+  GET_DEPARTMENT_ASSIGNEES: (departmentId, parentTaskId) => {
+    const qs = new URLSearchParams();
+    if (departmentId != null && departmentId !== '') qs.append('departmentId', departmentId);
+    if (parentTaskId != null && parentTaskId !== '') qs.append('parentTaskId', parentTaskId);
+    const s = qs.toString();
+    return s ? `${BASE_URL}/api/tasks/assignees?${s}` : `${BASE_URL}/api/tasks/assignees`;
+  },
 
   // ── Daily Task Submissions ──────────────────
 
@@ -221,6 +233,9 @@ export const API_ENDPOINTS = {
 
   GET_TASK_SUBMISSIONS: (taskId) =>
     `${BASE_URL}/api/tasks/${taskId}/submissions`,
+
+  GET_AUTHORIZED_SUBMISSIONS:
+    `${BASE_URL}/api/tasks/submissions/authorized`,
 
   GET_SUBMISSIONS: (taskId) =>
     `${BASE_URL}/api/tasks/${taskId}/submissions`,
@@ -237,7 +252,55 @@ export const API_ENDPOINTS = {
   DOWNLOAD_TASK_PROOF: (submissionId) =>
     `${BASE_URL}/api/tasks/submissions/${submissionId}/proof`,
 
+  DELETE_TASK_SUBMISSION: (submissionId) =>
+    `${BASE_URL}/api/tasks/submissions/${submissionId}`,
+
+  BULK_DELETE_TASK_SUBMISSIONS:
+    `${BASE_URL}/api/tasks/submissions/bulk-delete`,
+
+  DELETE_ALL_TASK_SUBMISSIONS:
+    `${BASE_URL}/api/tasks/submissions/all`,
+
+  DELETE_DAILY_REPORT: (reportId) =>
+    `${BASE_URL}/api/tasks/daily-reports/${reportId}`,
+
+  BULK_DELETE_DAILY_REPORTS:
+    `${BASE_URL}/api/tasks/daily-reports/bulk-delete`,
+
+  DELETE_ALL_DAILY_REPORTS:
+    `${BASE_URL}/api/tasks/daily-reports/all`,
+
+  UPLOAD_DAILY_REPORT_PROOF: (reportId) =>
+    `${BASE_URL}/api/tasks/daily-reports/${reportId}/proof`,
+
+  CHECK_LEAVE_OVERLAP:
+    `${BASE_URL}/api/tasks/leave-overlap-check`,
+
+  GET_PENDING_DEADLINE_EXTENSIONS:
+    `${BASE_URL}/api/tasks/deadline-extensions/pending`,
+
+  GET_TASK_DEADLINE_EXTENSIONS: (taskId) =>
+    `${BASE_URL}/api/tasks/${taskId}/deadline-extensions`,
+
+  APPLY_DEADLINE_EXTENSION: (extId) =>
+    `${BASE_URL}/api/tasks/deadline-extensions/${extId}/apply`,
+
+  DISMISS_DEADLINE_EXTENSION: (extId) =>
+    `${BASE_URL}/api/tasks/deadline-extensions/${extId}/dismiss`,
+
+  GET_LEAVE_EXTENSION_POLICY:
+    `${BASE_URL}/api/tasks/leave-extension-policy`,
+
+  UPDATE_LEAVE_EXTENSION_POLICY:
+    `${BASE_URL}/api/tasks/leave-extension-policy`,
+
   // ── Employee Progress ───────────────────────
+
+  GET_PROGRESS_SUMMARY:
+    `${BASE_URL}/api/progress/summary`,
+
+  GET_PROGRESS_TASKS:
+    `${BASE_URL}/api/progress/tasks`,
 
   GET_MY_PROGRESS:
     `${BASE_URL}/api/progress/me`,
@@ -274,6 +337,39 @@ export const API_ENDPOINTS = {
 
   CREATE_REVIEW:
     `${BASE_URL}/api/performance`,
+
+  GET_PERFORMANCE_SUMMARY:
+    `${BASE_URL}/api/performance/summary`,
+
+  GET_PERFORMANCE_DASHBOARD:
+    `${BASE_URL}/api/performance/dashboard`,
+
+  GET_PERFORMANCE_EMPLOYEES_PAGED:
+    `${BASE_URL}/api/performance/employees/paged`,
+
+  GET_PERFORMANCE_MANAGERS_PAGED:
+    `${BASE_URL}/api/performance/managers/paged`,
+
+  GET_PERFORMANCE_DEPARTMENTS:
+    `${BASE_URL}/api/performance/departments`,
+
+  EXPORT_PERFORMANCE_CSV:
+    `${BASE_URL}/api/performance/export`,
+
+  GET_MY_PERFORMANCE:
+    `${BASE_URL}/api/performance/me`,
+
+  GET_EMPLOYEE_PERFORMANCE: (employeeId) =>
+    `${BASE_URL}/api/performance/employee/${employeeId}`,
+
+  GET_PERFORMANCE_POLICY:
+    `${BASE_URL}/api/performance/policy`,
+
+  UPDATE_PERFORMANCE_POLICY:
+    `${BASE_URL}/api/performance/policy`,
+
+  FINALIZE_REVIEW: (id) =>
+    `${BASE_URL}/api/performance/${id}/finalize`,
 
   // ── Payroll ─────────────────────────────────
 
@@ -415,18 +511,14 @@ export const getAuthHeaders = () => {
 // ── Multipart Authentication Headers ─────────
 
 export const getMultipartAuthHeaders = () => {
-  const token = localStorage.getItem(
-    STORAGE_KEYS.JWT_TOKEN
-  );
+  const token = getStoredJwtToken();
 
   if (!token) {
     throw new Error("Authentication token not found");
   }
 
   return {
-    Authorization: token.startsWith("Bearer ")
-      ? token
-      : `Bearer ${token}`,
+    Authorization: `Bearer ${token}`,
   };
 };
 

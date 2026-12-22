@@ -9,6 +9,7 @@ import { BASE_URL, STORAGE_KEYS, API_ENDPOINTS, extractArray } from '../config/a
 import axios from 'axios';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { collectMyIds, getTokenClaims } from '../Task/taskScope';
+import { TASK_UPDATED_EVENT } from '../Task/taskAccess';
 import {
   getUnifiedTodayAttendance,
   getCurrentUserTodayShift,
@@ -77,7 +78,7 @@ const resolveDashboardRole = (cu, statsData) => {
 };
 
 const isTaskOverdueForDashboard = (t) => {
-  if (!t?.dueDate || t.status === 'COMPLETED' || t.status === 'REJECTED') return false;
+  if (!t?.dueDate || t.status === 'COMPLETED' || t.status === 'REJECTED' || t.status === 'DRAFT' || t.status === 'CANCELLED') return false;
   const todayMidnight = new Date();
   todayMidnight.setHours(0, 0, 0, 0);
   return new Date(t.dueDate) < todayMidnight;
@@ -223,6 +224,7 @@ export default function Dashboard({ user }) {
 
   const [d, setD]   = useState(null);
   const [lx, setLx] = useState(true);
+  const [loadErr, setLoadErr] = useState('');
   const [ts, setTs] = useState(new Date());
 
   useEffect(() => {
@@ -232,14 +234,24 @@ export default function Dashboard({ user }) {
 
   const load = useCallback(async () => {
     setLx(true);
+    setLoadErr('');
     try {
       const r = await axios.get(`${BASE_URL}/api/dashboard/stats`, axiosCfg());
       setD(r.data?.response || r.data?.data || r.data || {});
-    } catch { setD({}); }
+    } catch (err) {
+      setD({});
+      setLoadErr(err?.response?.data?.message || err?.message || 'Unable to load dashboard summary.');
+    }
     finally { setLx(false); }
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    const onTaskChange = () => load();
+    window.addEventListener(TASK_UPDATED_EVENT, onTaskChange);
+    return () => window.removeEventListener(TASK_UPDATED_EVENT, onTaskChange);
+  }, [load]);
 
   const s = d || {};
   const fname = clean(s.loggedInUserName || cu?.name || '').split(' ')[0] || 'there';
@@ -272,7 +284,9 @@ export default function Dashboard({ user }) {
   };
 
   const userRole = getNormalizedRole();
+  const isAdmin = userRole === 'Admin';
   const isEmployee = userRole === 'Employee';
+  const isManager = userRole === 'Manager';
   const role  = s.loggedInUserRole || cu?.roleName || userRole;
   const today = s.currentDate || ts.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   const month = s.currentMonth || ts.toLocaleString('en-IN', { month: 'long', year: 'numeric' });
@@ -362,8 +376,6 @@ export default function Dashboard({ user }) {
     });
   }, [acts]);
 
-  if (lx) return <LoadingSpinner message="Loading dashboard…" />;
-
   const completionRate  = TC.total > 0 ? Math.round((TC.completed / TC.total) * 100) : 0;
   const payrollTotal    = (s.processedPayrollCount || 0) + (s.pendingPayrollCount || 0);
   const payrollPct      = payrollTotal > 0 ? Math.round(((s.processedPayrollCount || 0) / payrollTotal) * 100) : 0;
@@ -404,15 +416,15 @@ export default function Dashboard({ user }) {
       value:  'Leaves',
       sub:    'Vacation & Time Off',
       trend:  'Balance & Requests',
-      pct:    85,
+      pct:    0,
       icon:   <FaCalendarAlt size={18} />, route: '/leaves',
     },
     {
       label:  'My Performance',
-      value:  (s.avgPerformanceRating || 0) > 0 ? `${s.avgPerformanceRating.toFixed(1)}/5` : perf.length > 0 ? `${perf[0].rating?.toFixed(1)}/5` : '—',
-      sub:    'Review & Appraisals',
-      trend:  'Goal tracking',
-      pct:    (s.avgPerformanceRating || 0) > 0 ? (s.avgPerformanceRating / 5) * 100 : 80,
+      value:  (s.avgPerformanceRating || 0) > 0 ? `${s.avgPerformanceRating.toFixed(1)}/5` : perf.length > 0 ? `${perf[0].rating?.toFixed(1)}/5` : 'No data',
+      sub:    (s.performanceReviewsDone || 0) > 0 ? 'Review & Appraisals' : 'No evaluation data yet',
+      trend:  'Task-integrated scoring',
+      pct:    (s.avgPerformanceRating || 0) > 0 ? (s.avgPerformanceRating / 5) * 100 : 0,
       icon:   <FaStar size={18} />, route: '/Performance',
     },
   ] : [
@@ -425,21 +437,28 @@ export default function Dashboard({ user }) {
       icon:   <FaUsers size={18} />, route: '/Employees',
     },
     {
-      label:  'Total Tasks',
+      label:  isManager ? 'My & Team Tasks' : 'Total Tasks',
       value:  TC.total,
       sub:    TC.overdue > 0 ? `⚠ ${TC.overdue} overdue` : `${TC.completed} completed`,
       trend:  `${completionRate}% completion rate`,
       pct:    completionRate,
       icon:   <FaTasks size={18} />, route: '/TaskDashboard',
     },
-    {
+    ...(isManager ? [{
+      label:  'Team Pending Reviews',
+      value:  TC.inReview || 0,
+      sub:    TC.overdue > 0 ? `${TC.overdue} overdue tasks` : `${TC.completed} completed tasks`,
+      trend:  `${TC.inProgress || 0} in progress`,
+      pct:    TC.total > 0 ? Math.round(((TC.inReview || 0) / TC.total) * 100) : 0,
+      icon:   <FaCheckCircle size={18} />, route: '/DailyWork',
+    }] : [{
       label:  `Payroll · ${month}`,
       value:  s.totalPayrollThisMonth > 0 ? fmtLakh(s.totalPayrollThisMonth) : '—',
       sub:    s.avgSalary > 0 ? `Avg ${fmtK(s.avgSalary)} / emp` : `${s.pendingPayrollCount || 0} pending`,
       trend:  (s.processedPayrollCount || 0) > 0 ? `${s.processedPayrollCount} processed` : 'No payroll processed',
       pct:    payrollPct,
       icon:   <FaRupeeSign size={18} />, route: '/payroll-dashboard',
-    },
+    }]),
     {
       label:  'Avg Performance',
       value:  (s.avgPerformanceRating || 0) > 0 ? `${s.avgPerformanceRating.toFixed(1)}/5` : perf.length > 0 ? `${perf[0].rating?.toFixed(1)}/5` : '—',
@@ -520,8 +539,22 @@ export default function Dashboard({ user }) {
                 <div style={{ fontSize: 10, fontWeight: 700, color: kc.label, textTransform: 'uppercase', letterSpacing: '.08em' }}>{k.label}</div>
                 <div style={{ color: kc.icon, opacity: .9 }}>{k.icon}</div>
               </div>
-              <div style={{ fontSize: 32, fontWeight: 800, color: kc.val, letterSpacing: '-0.04em', lineHeight: 1, marginBottom: 5, fontVariantNumeric: 'tabular-nums' }}>
-                {k.value}
+              <div style={{ fontSize: 32, fontWeight: 800, color: kc.val, letterSpacing: '-0.04em', lineHeight: 1, marginBottom: 5, fontVariantNumeric: 'tabular-nums', minHeight: 32, display: 'flex', alignItems: 'center' }}>
+                {lx ? (
+                  <span
+                    role="status"
+                    aria-label={`Loading ${k.label}`}
+                    style={{
+                      display: 'inline-block',
+                      width: 22,
+                      height: 22,
+                      border: '2.5px solid rgba(255,255,255,0.28)',
+                      borderTopColor: '#FFFFFF',
+                      borderRadius: '50%',
+                      animation: 'spin 0.7s linear infinite',
+                    }}
+                  />
+                ) : k.value}
               </div>
               <div style={{ fontSize: 11.5, color: kc.sub, fontWeight: 500, marginBottom: 12 }}>
                 {k.sub}
@@ -539,9 +572,9 @@ export default function Dashboard({ user }) {
         {/* TASKS */}
         <div className="card">
           <CardHeader
-            title={isEmployee ? "My Recent Tasks" : "Recent Tasks"}
+            title={isEmployee ? "My Recent Tasks" : isManager ? "My & Team Tasks" : "Recent Tasks"}
             sub={`${TC.inProgress} active · ${TC.inReview} in review · ${TC.overdue} overdue`}
-            btnLabel={isEmployee ? "My Tasks" : "All Tasks"}
+            btnLabel={isEmployee ? "My Tasks" : isManager ? "My Tasks" : "All Tasks"}
             onBtn={() => navigate('/TaskList')}
           />
           <div style={{ padding: '8px 16px 10px', display: 'flex', gap: 5, flexWrap: 'wrap', borderBottom: `1px solid ${C.border}` }}>
@@ -555,15 +588,29 @@ export default function Dashboard({ user }) {
               <Pill key={p.l} bg={p.bg} color={p.c}>{p.v} {p.l}</Pill>
             ))}
           </div>
-          {tasks.length === 0 ? (
+          {lx && tasks.length === 0 ? (
+            <div style={{ padding: '24px 16px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, color: C.text3, fontSize: 12 }}>
+              <span style={{ display: 'inline-block', width: 16, height: 16, border: `2px solid ${C.border}`, borderTopColor: BRAND, borderRadius: '50%', animation: 'spin 0.7s linear infinite' }} />
+              <span>Loading tasks…</span>
+            </div>
+          ) : tasks.length === 0 ? (
             <div style={{ padding: '24px 16px', textAlign: 'center', color: C.text3, fontSize: 12 }}>
-              No tasks — <span style={{ color: BRAND, cursor: 'pointer', fontWeight: 600 }} onClick={() => navigate('/TaskDashboard')}>create one →</span>
+              {loadErr ? (
+                <>
+                  <div>{loadErr}</div>
+                  <button type="button" onClick={load} style={{ marginTop: 8, background: BRAND, color: '#fff', border: 'none', borderRadius: 5, padding: '4px 12px', cursor: 'pointer', fontSize: 11, fontWeight: 600 }}>Retry</button>
+                </>
+              ) : isAdmin || isManager ? (
+                <>No tasks — <span style={{ color: BRAND, cursor: 'pointer', fontWeight: 600 }} onClick={() => navigate('/TaskDashboard')}>create one →</span></>
+              ) : (
+                <>No tasks assigned yet</>
+              )}
             </div>
           ) : tasks.map((t, i) => {
             const sm = STATUS[t.status] || STATUS.DRAFT;
             return (
               <React.Fragment key={t.id}>
-                <div className="rh" style={{ padding: '10px 16px', cursor: 'pointer', transition: 'background .1s' }}>
+                <div className="rh" onClick={() => navigate('/TaskList', { state: { taskId: t.id } })} style={{ padding: '10px 16px', cursor: 'pointer', transition: 'background .1s' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
                     <span style={{ fontSize: 12.5, fontWeight: 600, color: C.text1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, marginRight: 8 }}>{t.title}</span>
                     <Pill bg={sm.bg} color={sm.color}>{sm.label}</Pill>
@@ -690,7 +737,22 @@ export default function Dashboard({ user }) {
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
-                          <span style={{ fontSize: 10, fontWeight: 700, color: config.color, textTransform: 'uppercase', letterSpacing: '.05em', background: config.bg, padding: '2px 6px', borderRadius: 3 }}>{config.label}</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 10, fontWeight: 700, color: config.color, textTransform: 'uppercase', letterSpacing: '.05em', background: config.bg, padding: '2px 6px', borderRadius: 3 }}>{config.label}</span>
+                            {a.type && (
+                              <span style={{
+                                fontSize: 9.5,
+                                fontWeight: 700,
+                                textTransform: 'uppercase',
+                                padding: '2px 6px',
+                                borderRadius: 3,
+                                background: a.type === 'delete' ? '#FEE2E2' : a.type === 'create' ? '#DBEAFE' : a.type === 'complete' ? '#DCFCE7' : '#F1F5F9',
+                                color: a.type === 'delete' ? '#991B1B' : a.type === 'create' ? '#1E40AF' : a.type === 'complete' ? '#166534' : '#475569',
+                              }}>
+                                {a.type === 'delete' ? 'Deleted' : a.type === 'create' ? 'Created' : a.type === 'complete' ? 'Completed' : a.type}
+                              </span>
+                            )}
+                          </div>
                           <span style={{ fontSize: 9, color: C.text3, flexShrink: 0 }}>{timestamp}</span>
                         </div>
                         <div style={{ fontSize: 12, color: C.text2, fontWeight: 500, lineHeight: 1.5, marginTop: 4, marginBottom: 3 }}>{a.action}</div>
@@ -833,6 +895,11 @@ export default function Dashboard({ user }) {
           { t: 'My Task List',         sub: `${TC.inProgress || 0} active tasks assigned to you`,    ico: <FaTasks size={13}/>,      cardBg:'linear-gradient(135deg,#1D4ED8,#3B82F6)', p:'/TaskList',             cta:'View' },
           { t: 'Apply For Leave',      sub: 'Submit vacation or medical leaves',                      ico: <FaCalendarAlt size={13}/>,cardBg:'linear-gradient(135deg,#5B21B6,#7C3AED)', p:'/leaves',               cta:'Apply' },
           { t: 'My Documents',         sub: 'Access documents and company files',                     ico: <FaFileAlt size={13}/>,    cardBg:`linear-gradient(135deg,${BRAND},#9B3347)`, p:'/documents',           cta:'Browse' },
+        ] : isManager ? [
+          { t: 'Team Daily Work',     sub: 'Review submitted daily reports',                         ico: <FaClock size={13}/>,      cardBg:'linear-gradient(135deg,#065F46,#059669)', p:'/DailyWork',       cta:'Review' },
+          { t: 'Task Manager',        sub: `${TC.inProgress || 0} tasks currently active`,           ico: <FaTasks size={13}/>,     cardBg:'linear-gradient(135deg,#1D4ED8,#3B82F6)', p:'/TaskList',         cta:'Manage' },
+          { t: 'Task Progress',       sub: 'Track approved team progress',                           ico: <FaLayerGroup size={13}/>, cardBg:'linear-gradient(135deg,#5B21B6,#7C3AED)', p:'/TaskProgress',   cta:'Track' },
+          { t: 'Performance Reviews', sub: `${s.totalReviewsThisQuarter || 0} reviews this quarter`, ico: <FaStar size={13}/>,      cardBg:`linear-gradient(135deg,${BRAND},#9B3347)`, p:'/Performance',      cta:'Review' },
         ] : [
           { t: 'Salary Setup',        sub: 'Set employee CTC & allowances',                          ico: <FaLayerGroup size={13}/>, cardBg:'linear-gradient(135deg,#5B21B6,#7C3AED)', p:'/salary-structure', cta:'Configure' },
           { t: 'Run Payroll',         sub: `${s.pendingPayrollCount || 0} records need processing`,  ico: <FaRupeeSign size={13}/>,  cardBg:'linear-gradient(135deg,#065F46,#059669)', p:'/payroll',       cta:'Process' },

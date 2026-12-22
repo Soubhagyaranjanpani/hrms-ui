@@ -270,7 +270,6 @@ const Sidebar = ({ user, sidebarCollapsed, sidebarOpen, isMobile, onItemClick, o
     { path: '/attendance-dashboard', icon: <FaChartLine />, label: 'Attendance Dashboard', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
     { path: '/attendance-summary', icon: <FaChartPie />, label: 'Attendance Summary', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
     { path: '/attendance-report', icon: <FaChartBar />, label: 'Attendance Report', roles: ['Admin', 'Hr', 'Manager'] },
-    { path: '/attendance', icon: <FaCalendarCheck />, label: 'Mark Attendance', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
     { path: '/my-shift', icon: <FaClock />, label: 'My Shift', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
     { path: '/client-site-work', icon: <FaMapMarker />, label: 'Client Site Work', roles: ['Admin', 'Hr', 'Manager', 'Employee'], showBadge: true },
     { path: '/roster-management', icon: <FaCalendarAlt />, label: 'Roster Management', roles: ['Admin', 'Hr'] },
@@ -357,15 +356,35 @@ const masterItems = [
     { path: '/payroll', icon: <FaMoneyBillWave />, label: 'Payroll Management', roles: ['Admin', 'Hr'] },
   ];
 
-  // Task Management items - all roles
+  // Single consolidated role-based Task Management sidebar configuration (no duplicate menus)
   const tasksItems = [
-    { path: '/TaskDashboard', icon: <FaTachometerAlt />, label: 'Task Dashboard', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
-    { path: '/CreateTask', icon: <FaTasks />, label: 'Create & Edit Task', roles: ['Admin', 'Hr', 'Manager'] },
-    { path: '/TaskList', icon: <FaTasks />, label: 'My Tasks', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
-    { path: '/DailyWork', icon: <FaCalendarCheck />, label: 'Work & Performance', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
-    { path: '/TaskProgress', icon: <FaChartLine />, label: 'Task Progress', roles: ['Admin', 'Hr', 'Manager', 'Employee'] },
-    { path: '/performance', icon: <FaChartLine />, label: 'Performance', roles: ['Admin', 'Hr', 'Manager'] },
-    { path: '/PerformanceReview', icon: <FaChartLine />, label: 'Performance Review', roles: ['Admin', 'Hr', 'Manager'] },
+    // Admin
+    { path: '/TaskDashboard', icon: <FaTachometerAlt />, label: 'Dashboard', roles: ['Admin'] },
+    { path: '/TaskList', icon: <FaTasks />, label: 'All Tasks', roles: ['Admin'] },
+    { path: '/TaskList?tab=list&action=assign', icon: <FaUserPlus />, label: 'Assign Tasks', roles: ['Admin'] },
+    { path: '/DailyWork', icon: <FaCalendarCheck />, label: 'Reports & Reviews', roles: ['Admin'] },
+    { path: '/performance', icon: <FaChartLine />, label: 'Performance', roles: ['Admin'] },
+    { path: '/TaskCalendar', icon: <FaCalendarAlt />, label: 'Calendar', roles: ['Admin'] },
+
+    // Manager
+    { path: '/TaskDashboard', icon: <FaTachometerAlt />, label: 'Dashboard', roles: ['Manager'] },
+    { path: '/TaskList?tab=my', icon: <FaCheck />, label: 'Assigned Tasks', roles: ['Manager'] },
+    { path: '/TaskList?tab=list', icon: <FaTasks />, label: 'Team Tasks', roles: ['Manager'] },
+    { path: '/DailyWork?tab=reports', icon: <FaFileAlt />, label: 'Daily Reports', roles: ['Manager'] },
+    { path: '/DailyWork?tab=review', icon: <FaCheck />, label: 'Final Reviews', roles: ['Manager'] },
+    { path: '/performance', icon: <FaChartLine />, label: 'Team Performance', roles: ['Manager'] },
+    { path: '/TaskCalendar', icon: <FaCalendarAlt />, label: 'Calendar', roles: ['Manager'] },
+
+    // Employee
+    { path: '/TaskList?tab=my', icon: <FaTasks />, label: 'My Tasks', roles: ['Employee'] },
+    { path: '/DailyWork?tab=reports', icon: <FaCalendarCheck />, label: 'Daily Reports', roles: ['Employee'] },
+    { path: '/TaskProgress', icon: <FaChartLine />, label: 'My Progress', roles: ['Employee'] },
+    { path: '/TaskCalendar', icon: <FaCalendarAlt />, label: 'Calendar', roles: ['Employee'] },
+
+    // HR (Read-only oversight)
+    { path: '/TaskList', icon: <FaTasks />, label: 'Employee Tasks', roles: ['Hr'] },
+    { path: '/performance', icon: <FaChartLine />, label: 'Performance', roles: ['Hr'] },
+    { path: '/TaskCalendar', icon: <FaCalendarAlt />, label: 'Calendar', roles: ['Hr'] },
   ];
 
   // Helper function to check if user has access to an item

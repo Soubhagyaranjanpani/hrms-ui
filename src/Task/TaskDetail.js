@@ -19,6 +19,7 @@ import {
 import { LEAVE_API } from '../Leave/leaveApi';
 import {
   getNormalizedRole,
+  normalizeRole,
   cleanPersonName,
   unwrapResponse,
   safeReadJson,
@@ -300,7 +301,7 @@ export default function TaskDetail({ user }) {
   }, [fetchTaskAndSubmissions]);
 
   useEffect(() => {
-    if (!isManager) return;
+    if (!isManager && !isAdmin) return;
     let active = true;
     const fetchDropdowns = async () => {
       try {
@@ -322,7 +323,9 @@ export default function TaskDetail({ user }) {
           ...d,
           branchId: d.branchId ?? d.branch?.id ?? null,
         }));
-        const scopedEmps = empPool?.scopedEmployees || [];
+        const scopedEmps = isManager
+          ? (empPool?.scopedEmployees || [])
+          : (empPool?.rawEmployees || []).filter(e => normalizeRole(e.roleName || e.role) === 'Manager');
         setRawEmployees(empPool?.rawEmployees || []);
         setEmployees(scopedEmps);
 
@@ -350,16 +353,16 @@ export default function TaskDetail({ user }) {
     fetchDropdowns();
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isManager]);
+  }, [isManager, isAdmin]);
 
   // Fetch department assignees dynamically when subtask department changes
   useEffect(() => {
-    if (!isManager || !subtaskForm.dept) {
+    if ((!isManager && !isAdmin) || !subtaskForm.dept) {
       setDeptAssignees(null);
       return;
     }
     let active = true;
-    fetch(API_ENDPOINTS.GET_DEPARTMENT_ASSIGNEES(subtaskForm.dept), { headers: getAuthHeaders() })
+    fetch(API_ENDPOINTS.GET_DEPARTMENT_ASSIGNEES(subtaskForm.dept, task?.id), { headers: getAuthHeaders() })
       .then(async res => {
         const data = await safeReadJson(res);
         if (!active || !res.ok) return;
@@ -373,10 +376,12 @@ export default function TaskDetail({ user }) {
               }))
             : [{ ...group, roleName: group.roleName || group.role, departmentId: group.departmentId ?? subtaskForm.dept }]
         );
-        const scoped = scopeEmployeesForRole(flat, currentUser, departments, {
-          referenceEmployees: rawEmployees,
-          failClosed: true,
-        });
+        const scoped = isManager
+          ? scopeEmployeesForRole(flat, currentUser, departments, {
+              referenceEmployees: rawEmployees,
+              failClosed: true,
+            })
+          : flat;
         setDeptAssignees(scoped);
       })
       .catch(() => {
@@ -384,7 +389,7 @@ export default function TaskDetail({ user }) {
       });
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isManager, subtaskForm.dept, subtaskForm.branch, departments, rawEmployees]);
+  }, [isManager, isAdmin, task?.id, subtaskForm.dept, subtaskForm.branch, departments, rawEmployees]);
 
   const areAllSubtasksCompleted = () => {
     if (!task?.subtasks?.length) return true;
@@ -1037,8 +1042,9 @@ export default function TaskDetail({ user }) {
       isTaskCreatedByIds(task, myIds, myName));
   const canReviewSubmission =
     !isEmployee &&
+    userRole !== 'Hr' &&
     !isAssignedUser &&
-    (isTaskCreatedByIds(task, myIds, myName) || isAdmin || userRole === 'Hr' || isTeamTask);
+    (isTaskCreatedByIds(task, myIds, myName) || isAdmin || isTeamTask);
 
   const canCreateSubtask = canManagerCreateSubtask(task, currentUser);
   const canEditCurrentTask = canUserEditTask(task, currentUser, employees);
@@ -1176,9 +1182,11 @@ export default function TaskDetail({ user }) {
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button type="button" className="tm-btn tm-btn-primary" disabled={actionBusy} onClick={() => setShowSubmitWork(true)}>Submit for Review</button>
             <button type="button" className="tm-btn tm-btn-amber-outline" disabled={actionBusy} onClick={() => updateStatus('CHANGE_REQUESTED')}><FaExchangeAlt size={11} /> Request Change</button>
-            <button type="button" className="tm-btn tm-btn-success" disabled={actionBusy || !allSubtasksCompleted} onClick={() => updateStatus('COMPLETED', 100)}>
-              <FaCheckCircle size={11} /> Mark Complete
-            </button>
+            {canReviewSubmission && (
+              <button type="button" className="tm-btn tm-btn-success" disabled={actionBusy || !allSubtasksCompleted} onClick={() => updateStatus('COMPLETED', 100)}>
+                <FaCheckCircle size={11} /> Mark Complete
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -1925,14 +1933,16 @@ export default function TaskDetail({ user }) {
                   No comments yet.
                 </div>
               )}
-              <div className="tm-comment-composer">
-                <div style={{ flex: 1 }}>
-                  <textarea className="tm-textarea" value={commentText} onChange={e => setCommentText(e.target.value)} placeholder="Write a comment…" style={{ minHeight: 74 }} />
+              {userRole !== 'Hr' && (
+                <div className="tm-comment-composer">
+                  <div style={{ flex: 1 }}>
+                    <textarea className="tm-textarea" value={commentText} onChange={e => setCommentText(e.target.value)} placeholder="Write a comment…" style={{ minHeight: 74 }} />
+                  </div>
+                  <button type="button" className="tm-btn tm-btn-primary" onClick={handleComment} disabled={!commentText.trim() || submitting}>
+                    <FaComment size={11} /> {submitting ? 'Sending…' : 'Send'}
+                  </button>
                 </div>
-                <button type="button" className="tm-btn tm-btn-primary" onClick={handleComment} disabled={!commentText.trim() || submitting}>
-                  <FaComment size={11} /> {submitting ? 'Sending…' : 'Send'}
-                </button>
-              </div>
+              )}
             </div>
           </div>
         </div>

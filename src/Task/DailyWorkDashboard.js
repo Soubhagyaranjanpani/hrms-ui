@@ -4,7 +4,7 @@ import {
   FaCalendarAlt, FaChartLine, FaClipboardCheck, FaSyncAlt,
   FaThLarge, FaFileAlt, FaChevronLeft, FaChevronRight,
   FaCheckCircle, FaClock, FaTimesCircle, FaTasks, FaStar,
-  FaArrowRight
+  FaArrowRight, FaTrash, FaExclamationTriangle
 } from 'react-icons/fa';
 import {
   API_ENDPOINTS,
@@ -17,8 +17,11 @@ import {
   cleanPersonName,
   unwrapResponse,
   safeReadJson,
-  parseApiError
+  parseApiError,
+  notifyTaskDataChanged,
+  TASK_UPDATED_EVENT
 } from './taskAccess';
+import { toast } from '../components/Toast';
 import {
   getStoredUser,
   collectMyIds,
@@ -83,7 +86,8 @@ export default function DailyWorkDashboard({ user }) {
   const isAdmin    = role === 'Admin';
   const isHR       = role === 'Hr';
 
-  const initialTabFromNav = location.state?.tab;
+  const queryTab = useMemo(() => new URLSearchParams(location.search || '').get('tab'), [location.search]);
+  const initialTabFromNav = location.state?.tab || queryTab;
   const resolvedInitialTab =
     initialTabFromNav === 'review' && isEmployee
       ? 'reports'
@@ -109,7 +113,11 @@ export default function DailyWorkDashboard({ user }) {
 
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState('');
+  const [actionError, setActionError] = useState('');
   const [warning, setWarning] = useState('');
+  const [selectedReportIds, setSelectedReportIds] = useState(() => new Set());
+  const [deleteModal, setDeleteModal] = useState(null); // { mode: 'single' | 'bulk' | 'all', report?, ids?, allScope: 'date' | 'allDates' }
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   useEffect(() => {
     const requestedTab = location.state?.tab;
@@ -173,29 +181,53 @@ export default function DailyWorkDashboard({ user }) {
 
       setTasks(allTasks);
 
-      const results = await Promise.allSettled(
-        allTasks.map(task =>
-          fetchArray(API_ENDPOINTS.GET_TASK_SUBMISSIONS(task.id))
-        )
-      );
-
       const map = new Map();
       let failed = 0;
 
-      results.forEach(result => {
-        if (result.status === 'fulfilled') {
-          result.value.forEach(report => {
-            if (report.id != null) {
+      // Single consolidated fetch for all authorized submissions (eliminates N+1 HTTP calls per task)
+      let loadedBulk = false;
+      try {
+        const res = await fetch(API_ENDPOINTS.GET_AUTHORIZED_SUBMISSIONS, { headers: getAuthHeaders() });
+        const json = await safeReadJson(res);
+        if (res.ok && !(typeof json?.status === 'number' && json.status >= 400)) {
+          const body = unwrapResponse(json);
+          const list = Array.isArray(body) ? body : extractArray(json);
+          list.forEach((report) => {
+            if (report && report.id != null) {
               map.set(String(report.id), {
                 ...report,
                 employeeName: cleanPersonName(report.employeeName),
               });
             }
           });
-        } else {
-          failed += 1;
+          loadedBulk = true;
         }
-      });
+      } catch {
+        loadedBulk = false;
+      }
+
+      if (!loadedBulk) {
+        const results = await Promise.allSettled(
+          allTasks.map(task =>
+            fetchArray(API_ENDPOINTS.GET_TASK_SUBMISSIONS(task.id))
+          )
+        );
+
+        results.forEach(result => {
+          if (result.status === 'fulfilled') {
+            result.value.forEach(report => {
+              if (report.id != null) {
+                map.set(String(report.id), {
+                  ...report,
+                  employeeName: cleanPersonName(report.employeeName),
+                });
+              }
+            });
+          } else {
+            failed += 1;
+          }
+        });
+      }
 
       let reports = [...map.values()];
 
@@ -230,11 +262,21 @@ export default function DailyWorkDashboard({ user }) {
     loadDashboard();
   }, [loadDashboard]);
 
+  useEffect(() => {
+    const onUpdated = (e) => {
+      if (e?.detail?.source === 'DailyWorkDashboard') return;
+      loadDashboard();
+    };
+    window.addEventListener(TASK_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(TASK_UPDATED_EVENT, onUpdated);
+  }, [loadDashboard]);
+
   // Reset pagination when filters or date change
   useEffect(() => {
     setOverviewPage(1);
     setHistoryPage(1);
     setReviewPage(1);
+    setSelectedReportIds(new Set());
   }, [selectedDate, branchFilter, deptFilter, selectedEmployee, selectedTask, historyStatus]);
 
   // Lookup maps for branch/department resolution
@@ -486,9 +528,9 @@ export default function DailyWorkDashboard({ user }) {
 
   const canReview = useCallback(
     (report) => {
-      if (isEmployee || (myIds.size === 0 && !myId)) return false;
+      if (isEmployee || isHR || (myIds.size === 0 && !myId)) return false;
       if (report.employeeId != null && myIds.has(String(report.employeeId))) return false;
-      if (isAdmin || isHR) return true;
+      if (isAdmin) return true;
       if (!isManager) return false;
 
       const task = tasks.find(t => String(t.id) === String(report.taskId));
@@ -505,6 +547,128 @@ export default function DailyWorkDashboard({ user }) {
     () => pendingReports.filter(canReview),
     [pendingReports, canReview]
   );
+
+  const canDeleteReport = useCallback(
+    (report) => {
+      if (!report || isHR) return false;
+      if (typeof report.canDelete === 'boolean') return report.canDelete;
+      if (isAdmin) return true;
+      if (isManager) {
+        if (canReview(report)) return true;
+        return report.employeeId != null && myIds.has(String(report.employeeId));
+      }
+      // Employee: own non-approved reports only
+      const isOwner = report.employeeId != null && (myIds.has(String(report.employeeId)) || String(report.employeeId) === String(myId));
+      return isOwner && report.status !== 'APPROVED';
+    },
+    [isHR, isAdmin, isManager, canReview, myIds, myId]
+  );
+
+  const deletableDailyReports = useMemo(
+    () => dailyReports.filter(canDeleteReport),
+    [dailyReports, canDeleteReport]
+  );
+
+  const deletableFilteredReports = useMemo(
+    () => filteredReports.filter(canDeleteReport),
+    [filteredReports, canDeleteReport]
+  );
+
+  const toggleReportSelection = (reportId) => {
+    setSelectedReportIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(reportId)) next.delete(reportId);
+      else next.add(reportId);
+      return next;
+    });
+  };
+
+  const toggleSelectAllDailyPage = () => {
+    const pageDeletableIds = paginatedDailyReports.filter(canDeleteReport).map((r) => r.id);
+    if (pageDeletableIds.length === 0) return;
+    const allSelected = pageDeletableIds.every((id) => selectedReportIds.has(id));
+    setSelectedReportIds((prev) => {
+      const next = new Set(prev);
+      pageDeletableIds.forEach((id) => {
+        if (allSelected) next.delete(id);
+        else next.add(id);
+      });
+      return next;
+    });
+  };
+
+  const executeConfirmedDelete = async () => {
+    if (!deleteModal || deleteBusy) return;
+    setDeleteBusy(true);
+    setActionError('');
+    try {
+      let url = '';
+      let method = 'DELETE';
+      let body = null;
+
+      if (deleteModal.mode === 'single' && deleteModal.report?.id != null) {
+        url = API_ENDPOINTS.DELETE_TASK_SUBMISSION(deleteModal.report.id);
+        method = 'DELETE';
+      } else if (deleteModal.mode === 'bulk' && Array.isArray(deleteModal.ids) && deleteModal.ids.length > 0) {
+        url = API_ENDPOINTS.BULK_DELETE_TASK_SUBMISSIONS;
+        method = 'POST';
+        body = JSON.stringify({ submissionIds: deleteModal.ids });
+      } else if (deleteModal.mode === 'all') {
+        const qs = new URLSearchParams();
+        if (selectedTask !== 'all') qs.append('taskId', selectedTask);
+        if (selectedEmployee !== 'all') qs.append('employeeId', selectedEmployee);
+        if (deleteModal.allScope !== 'allDates' && selectedDate) qs.append('reportDate', selectedDate);
+        if (historyStatus !== 'ALL') qs.append('status', historyStatus);
+        qs.append('includeFinal', 'true');
+        url = `${API_ENDPOINTS.DELETE_ALL_TASK_SUBMISSIONS}?${qs.toString()}`;
+        method = 'DELETE';
+      } else {
+        throw new Error('No valid report selection provided');
+      }
+
+      const res = await fetch(url, {
+        method,
+        headers: getAuthHeaders(),
+        ...(body ? { body } : {}),
+      });
+
+      const data = res.status === 204 ? {} : await safeReadJson(res);
+      if (!res.ok || (typeof data?.status === 'number' && data.status >= 400)) {
+        throw new Error(parseApiError(res, data, 'Failed to delete task report(s)'));
+      }
+
+      const payload = unwrapResponse(data);
+      if (payload && payload.success === false) {
+        throw new Error(payload.message || 'Backend reported failure deleting task report(s)');
+      }
+      const deletedCount = payload?.deletedCount ?? (deleteModal.mode === 'single' ? 1 : deleteModal.ids?.length ?? 0);
+      if (deletedCount === 0) {
+        toast.warning(
+          'No Reports Deleted',
+          payload?.message || 'No matching authorized reports were found to delete.'
+        );
+      } else {
+        toast.success(
+          'Deleted from Database',
+          payload?.message || `${deletedCount} task report${deletedCount === 1 ? '' : 's'} permanently deleted`
+        );
+      }
+
+      setDeleteModal(null);
+      setSelectedReportIds(new Set());
+      setHistoryPage(1);
+      setOverviewPage(1);
+      setReviewPage(1);
+
+      notifyTaskDataChanged('DailyWorkDashboard');
+      await loadDashboard();
+    } catch (err) {
+      toast.error('Delete Failed', err.message);
+      setActionError(err.message);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
   // Paginated Overview Feed (Pending Reviews if any, otherwise selected date submissions)
   const overviewList = reviewableReports.length > 0 ? reviewableReports : dailyReports;
@@ -604,6 +768,7 @@ export default function DailyWorkDashboard({ user }) {
       <TaskModuleNav user={currentUser} />
 
       {error && <div className="dw-error" style={{ marginBottom: 16 }}>{error}</div>}
+      {actionError && <div className="dw-error" style={{ marginBottom: 16 }}>{actionError}</div>}
       {warning && <div className="dw-warning" style={{ marginBottom: 16 }}>{warning}</div>}
 
       {loading ? (
@@ -860,6 +1025,9 @@ export default function DailyWorkDashboard({ user }) {
                                 key={report.id}
                                 submission={report}
                                 canReview={canReview(report)}
+                                canDelete={canDeleteReport(report)}
+                                deleting={deleteBusy}
+                                onDelete={(rep) => setDeleteModal({ mode: 'single', report: rep })}
                                 onReviewed={loadDashboard}
                               />
                             ))}
@@ -954,6 +1122,9 @@ export default function DailyWorkDashboard({ user }) {
                             key={report.id}
                             submission={report}
                             canReview={canReview(report)}
+                            canDelete={canDeleteReport(report)}
+                            deleting={deleteBusy}
+                            onDelete={(rep) => setDeleteModal({ mode: 'single', report: rep })}
                             onReviewed={loadDashboard}
                           />
                         ))}
@@ -1025,6 +1196,40 @@ export default function DailyWorkDashboard({ user }) {
                       </p>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      {!isHR && (deletableDailyReports.length > 0 || deletableFilteredReports.length > 0) && (
+                        <>
+                          {selectedReportIds.size > 0 && (
+                            <button
+                              type="button"
+                              className="dw-secondary-btn"
+                              style={{ color: '#dc2626', borderColor: '#fecaca', background: '#fef2f2', height: 32, padding: '0 10px', fontSize: 12 }}
+                              disabled={deleteBusy}
+                              onClick={() =>
+                                setDeleteModal({
+                                  mode: 'bulk',
+                                  ids: [...selectedReportIds],
+                                })
+                              }
+                            >
+                              <FaTrash size={10} /> Delete Selected ({selectedReportIds.size})
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="dw-secondary-btn"
+                            style={{ color: '#991b1b', borderColor: '#fca5a5', background: '#fff', height: 32, padding: '0 10px', fontSize: 12 }}
+                            disabled={deleteBusy}
+                            onClick={() =>
+                              setDeleteModal({
+                                mode: 'all',
+                                allScope: deletableDailyReports.length > 0 ? 'date' : 'allDates',
+                              })
+                            }
+                          >
+                            <FaTrash size={10} /> Delete All ({deletableDailyReports.length > 0 ? deletableDailyReports.length : deletableFilteredReports.length})
+                          </button>
+                        </>
+                      )}
                       <select
                         value={historyStatus}
                         onChange={e => setHistoryStatus(e.target.value)}
@@ -1045,6 +1250,33 @@ export default function DailyWorkDashboard({ user }) {
                     </div>
                   </div>
 
+                  {!isHR && deletableDailyReports.length > 0 && (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', marginBottom: 8, background: '#f8fafc', borderRadius: 8, border: '1px solid #e2e8f0', fontSize: 12 }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontWeight: 500 }}>
+                        <input
+                          type="checkbox"
+                          checked={
+                            paginatedDailyReports.filter(canDeleteReport).length > 0 &&
+                            paginatedDailyReports.filter(canDeleteReport).every((r) => selectedReportIds.has(r.id))
+                          }
+                          disabled={deleteBusy}
+                          onChange={toggleSelectAllDailyPage}
+                        />
+                        <span>Select page ({paginatedDailyReports.filter(canDeleteReport).length})</span>
+                      </label>
+                      {selectedReportIds.size > 0 && (
+                        <button
+                          type="button"
+                          className="dw-today-btn"
+                          disabled={deleteBusy}
+                          onClick={() => setSelectedReportIds(new Set())}
+                        >
+                          Clear selection ({selectedReportIds.size})
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {!dailyReports.length ? (
                     <p className="dw-muted" style={{ margin: 0 }}>
                       No reports found for {selectedDate}.
@@ -1057,6 +1289,12 @@ export default function DailyWorkDashboard({ user }) {
                             key={report.id}
                             submission={report}
                             canReview={canReview(report)}
+                            canDelete={canDeleteReport(report)}
+                            selectable={!isHR}
+                            selected={selectedReportIds.has(report.id)}
+                            onToggleSelect={toggleReportSelection}
+                            deleting={deleteBusy}
+                            onDelete={(rep) => setDeleteModal({ mode: 'single', report: rep })}
                             onReviewed={loadDashboard}
                           />
                         ))}
@@ -1130,6 +1368,9 @@ export default function DailyWorkDashboard({ user }) {
                         key={report.id}
                         submission={report}
                         canReview={canReview(report)}
+                        canDelete={canDeleteReport(report)}
+                        deleting={deleteBusy}
+                        onDelete={(rep) => setDeleteModal({ mode: 'single', report: rep })}
                         onReviewed={loadDashboard}
                       />
                     ))}
@@ -1192,6 +1433,112 @@ export default function DailyWorkDashboard({ user }) {
             )}
           </>
         )
+      )}
+
+      {deleteModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Permanent Report Deletion"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1200,
+            padding: 16,
+          }}
+          onClick={() => !deleteBusy && setDeleteModal(null)}
+        >
+          <div
+            className="dw-card"
+            style={{ maxWidth: 460, width: '100%', padding: 20 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+              <div style={{ width: 34, height: 34, borderRadius: 8, background: '#fee2e2', color: '#dc2626', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <FaExclamationTriangle size={16} />
+              </div>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16 }}>Confirm Permanent Deletion</h3>
+                <p className="dw-muted" style={{ margin: 0, fontSize: 12 }}>
+                  Records will be permanently deleted from PostgreSQL.
+                </p>
+              </div>
+            </div>
+
+            {deleteModal.mode === 'single' && (
+              <p style={{ fontSize: 13.5, color: '#334155', lineHeight: 1.5 }}>
+                Permanently delete report <strong>#{deleteModal.report?.id}</strong>
+                {deleteModal.report?.taskTitle ? <> for <strong>{deleteModal.report.taskTitle}</strong></> : null}?
+                Parent tasks and unrelated reports will remain untouched.
+              </p>
+            )}
+
+            {deleteModal.mode === 'bulk' && (
+              <p style={{ fontSize: 13.5, color: '#334155', lineHeight: 1.5 }}>
+                Permanently delete <strong>{deleteModal.ids?.length || 0}</strong> selected task report
+                {(deleteModal.ids?.length || 0) === 1 ? '' : 's'} from PostgreSQL? Parent tasks will remain untouched.
+              </p>
+            )}
+
+            {deleteModal.mode === 'all' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13, color: '#334155' }}>
+                <p style={{ margin: 0, lineHeight: 1.5 }}>
+                  Choose scope to permanently delete authorized task reports (parent tasks will NOT be deleted):
+                </p>
+                {deletableDailyReports.length > 0 && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 8, border: '1px solid #e2e8f0', cursor: 'pointer' }}>
+                    <input
+                      type="radio"
+                      name="deleteAllScope"
+                      checked={deleteModal.allScope === 'date'}
+                      disabled={deleteBusy}
+                      onChange={() => setDeleteModal((p) => ({ ...p, allScope: 'date' }))}
+                    />
+                    <span>
+                      Filtered date (<strong>{selectedDate}</strong>): <strong>{deletableDailyReports.length}</strong> report{deletableDailyReports.length === 1 ? '' : 's'}
+                    </span>
+                  </label>
+                )}
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 8, border: '1px solid #e2e8f0', cursor: 'pointer' }}>
+                  <input
+                    type="radio"
+                    name="deleteAllScope"
+                    checked={deleteModal.allScope === 'allDates'}
+                    disabled={deleteBusy}
+                    onChange={() => setDeleteModal((p) => ({ ...p, allScope: 'allDates' }))}
+                  />
+                  <span>
+                    All dates matching current task/member/status filters: <strong>{deletableFilteredReports.length}</strong> report{deletableFilteredReports.length === 1 ? '' : 's'}
+                  </span>
+                </label>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button
+                type="button"
+                className="dw-secondary-btn"
+                disabled={deleteBusy}
+                onClick={() => setDeleteModal(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="dw-primary-btn"
+                style={{ width: 'auto', background: '#dc2626', padding: '8px 14px' }}
+                disabled={deleteBusy}
+                onClick={executeConfirmedDelete}
+              >
+                <FaTrash size={11} /> {deleteBusy ? 'Deleting…' : 'Delete Permanently'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

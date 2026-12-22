@@ -1,0 +1,189 @@
+/* Unified design tokens & connected workday strip for Attendance, Leave, and Task modules */
+
+:root {
+  --hrms-surface: #ffffff;
+  --hrms-surface-muted: #f8fafc;
+  --hrms-border: #e2e8f0;
+  --hrms-border-strong: #cbd5e1;
+  --hrms-text: #0f172a;
+  --hrms-text-muted: #64748b;
+  --hrms-accent: #4f46e5;
+  --hrms-accent-soft: #eef2ff;
+  --hrms-success: #059669;
+  --hrms-success-soft: #ecfdf5;
+  --hrms-warn: #d97706;
+  --hrms-warn-soft: #fffbeb;
+  --hrms-danger: #dc2626;
+  --hrms-danger-soft: #fef2f2;
+  --hrms-radius-md: 12px;
+  --hrms-radius-lg: 16px;
+  --hrms-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px -12px rgba(15, 23, 42, 0.14);
+}
+
+.whs-wrap {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 10px;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border: 1px solid var(--hrms-border);
+  border-radius: var(--hrms-radius-lg);
+  box-shadow: var(--hrms-shadow-sm);
+  font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.whs-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--hrms-radius-md);
+  border: 1px solid transparent;
+  background: var(--hrms-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+  width: 100%;
+  appearance: none;
+}
+
+.whs-card:hover {
+  border-color: var(--hrms-border-strong);
+  box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.16);
+  transform: translateY(-1px);
+}
+
+.whs-card:focus-visible {
+  outline: 2px solid var(--hrms-accent);
+  outline-offset: 2px;
+}
+
+.whs-card.is-active {
+  background: var(--hrms-accent-soft);
+  border-color: #c7d2fe;
+}
+
+.whs-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.whs-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 14px;
+}
+
+.whs-icon.attendance {
+  background: #e0f2fe;
+  color: #0284c7;
+}
+
+.whs-icon.leave {
+  background: #fce7f3;
+  color: #be185d;
+}
+
+.whs-icon.task {
+  background: #ede9fe;
+  color: #6d28d9;
+}
+
+.whs-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.whs-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--hrms-text-muted);
+  line-height: 1.2;
+}
+
+.whs-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--hrms-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.whs-sub {
+  font-size: 11.5px;
+  color: var(--hrms-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.whs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.whs-pill.ok {
+  background: var(--hrms-success-soft);
+  color: var(--hrms-success);
+  border-color: #a7f3d0;
+}
+
+.whs-pill.warn {
+  background: var(--hrms-warn-soft);
+  color: var(--hrms-warn);
+  border-color: #fde68a;
+}
+
+.whs-pill.danger {
+  background: var(--hrms-danger-soft);
+  color: var(--hrms-danger);
+  border-color: #fecaca;
+}
+
+.whs-pill.neutral {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #e2e8f0;
+}
+
+.whs-arrow {
+  color: #94a3b8;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.whs-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 900px) {
+  .whs-wrap {
+    grid-template-columns: 1fr;
+  }
+}

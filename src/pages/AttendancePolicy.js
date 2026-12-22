@@ -145,7 +145,7 @@ export default function AttendancePolicyPage({ user } = {}) {
   const isAdmin = currentRole === 'Admin';
   const isHr = currentRole === 'Hr';
   const canViewPolicy = isAdmin || isHr;
-  const canModifyPolicy = isAdmin;
+  const canModifyPolicy = isAdmin || isHr;
 
   const [policy, setPolicy] = useState(null);
   const [allPolicies, setAllPolicies] = useState([]);

@@ -594,3 +594,78 @@ export const inspectEmployeeScheduleOverlaps = ({
     hasNonWorkingOverlap: weeklyOffDates.length > 0 || holidayDates.length > 0,
   };
 };
+
+/**
+ * Calculates a suggested extended deadline when task dates overlap company holidays and/or weekly offs (weekends).
+ * Advances by the total number of overlapping non-working days (holidays + weekly offs),
+ * and skips any subsequent consecutive holiday or weekly off so the suggested deadline falls on a working day.
+ */
+export const calculateHolidayExtendedDeadline = ({
+  deadline,
+  holidayDates = [],
+  weeklyOffDates = [],
+  employee = null,
+  holidays = [],
+  activePolicy = null,
+  rosterMap = null,
+  shiftSystemSettings = null,
+}) => {
+  const holidayCount = Array.isArray(holidayDates) ? holidayDates.length : 0;
+  const weeklyOffCount = Array.isArray(weeklyOffDates) ? weeklyOffDates.length : 0;
+  const totalNonWorking = holidayCount + weeklyOffCount;
+  if (!deadline || totalNonWorking <= 0) {
+    return {
+      suggestedDeadline: deadline || '',
+      extensionDays: 0,
+      holidayCount: 0,
+      weeklyOffCount: 0,
+    };
+  }
+
+  const parts = String(deadline).slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+    return {
+      suggestedDeadline: deadline,
+      extensionDays: 0,
+      holidayCount,
+      weeklyOffCount,
+    };
+  }
+
+  const formatYmd = (dt) => {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
+  const isNonWorking = (ymd) => {
+    if (findMatchingHolidayForEmployee(ymd, holidays, employee)) return true;
+    return isDateWeeklyOffForEmployee({
+      dateStr: ymd,
+      employee,
+      activePolicy,
+      rosterMap,
+      shiftSystemSettings,
+    });
+  };
+
+  const cursor = new Date(parts[0], parts[1] - 1, parts[2]);
+  let remainingWorkingDays = totalNonWorking;
+  let addedDays = 0;
+
+  while (addedDays < 90 && (remainingWorkingDays > 0 || isNonWorking(formatYmd(cursor)))) {
+    cursor.setDate(cursor.getDate() + 1);
+    addedDays += 1;
+    if (!isNonWorking(formatYmd(cursor)) && remainingWorkingDays > 0) {
+      remainingWorkingDays -= 1;
+    }
+  }
+
+  return {
+    suggestedDeadline: formatYmd(cursor),
+    extensionDays: addedDays,
+    holidayCount,
+    weeklyOffCount,
+  };
+};

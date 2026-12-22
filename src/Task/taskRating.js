@@ -39,6 +39,27 @@ export const parseReview = (comment = '') => {
   };
 };
 
+const resolveSubmissionQuality = (submission) => {
+  if (!submission) return { rating: null, score: null, feedback: '' };
+  const parsed = parseReview(submission.reviewComment);
+  let rating = parsed.rating;
+  let score = parsed.score;
+  if (score == null && submission.qualityScore != null && Number.isFinite(Number(submission.qualityScore))) {
+    score = Number(submission.qualityScore);
+  }
+  if (!rating && submission.qualityRating) {
+    const upper = String(submission.qualityRating).trim().toUpperCase();
+    if (Object.hasOwn(RATING_SCORES, upper)) {
+      rating = upper;
+      if (score == null) score = RATING_SCORES[upper];
+    }
+  }
+  if (!rating && score != null) {
+    rating = score >= 3 ? 'HIGH' : score === 2 ? 'MEDIUM' : score === 1 ? 'LOW' : null;
+  }
+  return { rating, score, feedback: parsed.feedback };
+};
+
 export const calculatePerformance = (
   submissions = []
 ) => {
@@ -49,7 +70,7 @@ export const calculatePerformance = (
   const rated = approved
     .map(s => ({
       ...s,
-      ...parseReview(s.reviewComment)
+      ...resolveSubmissionQuality(s)
     }))
     .filter(s => s.score !== null);
 
@@ -97,14 +118,13 @@ export const getDailyRatingData = (
   submissions.forEach(s => {
     if (s.status !== 'APPROVED') return;
 
-    const review = parseReview(s.reviewComment);
+    const review = resolveSubmissionQuality(s);
+    const date = s.workDate || s.submissionDate;
 
     if (
       review.score === null ||
-      !s.submissionDate
+      !date
     ) return;
-
-    const date = s.submissionDate;
 
     if (!dates.has(date)) {
       dates.set(date, {

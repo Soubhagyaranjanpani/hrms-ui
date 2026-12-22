@@ -1,17 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { FaPaperclip, FaDownload, FaCheck, FaTimes, FaUpload, FaLock, FaStar, FaUserCheck } from 'react-icons/fa';
 import { API_ENDPOINTS, getAuthHeaders, getMultipartAuthHeaders, extractArray } from '../config/api.config';
-import {
-  cleanPersonName,
-  safeReadJson,
-  parseApiError,
-  toLocalDateStr,
-  getSubmissionLocalDate,
-  getNextBusinessDateStr,
-  formatBusinessDateLabel,
-  notifyTaskDataChanged,
-  unwrapResponse,
-} from './taskAccess';
+import { getNormalizedRole, getMyId, cleanPersonName, safeReadJson, parseApiError, toLocalDateStr, getSubmissionLocalDate, getNextBusinessDateStr, formatBusinessDateLabel, notifyTaskDataChanged, unwrapResponse } from './taskAccess';
 import { getStoredUser, collectMyIds } from './taskScope';
 import { buildReviewComment, parseReview } from './taskRating';
 import { toast } from '../components/Toast';
@@ -111,7 +101,7 @@ export function SubmitWorkModal({ task, submissions: initialSubmissions = [], on
     }) || null;
   }, [history, myIds]);
 
-  const isDailyBlocked = !form.finalSubmission && Boolean(todayDailySubmission);
+  const isDailyBlocked = !form.finalSubmission && Boolean(todayDailySubmission && todayDailySubmission.status !== 'REJECTED');
   const isFinalBlocked = form.finalSubmission && Boolean(pendingFinalSubmission);
   const todayReview = todayDailySubmission ? parseReview(todayDailySubmission.reviewComment) : null;
 
@@ -280,19 +270,33 @@ export function SubmitWorkModal({ task, submissions: initialSubmissions = [], on
 }
 
 /* ───────────────── "Submissions" tab: history + manager review ───────────────── */
-export default function SubmissionsPanel({ taskId, canReview, refreshKey = 0, onChanged }) {
+export default function SubmissionsPanel({ taskId, task, canReview, isManager, refreshKey = 0, onChanged }) {
+  const effectiveTaskId = taskId ?? task?.id;
+  const effectiveCanReview = Boolean(canReview ?? isManager);
+  const currentUser = getStoredUser();
+  const role = getNormalizedRole(currentUser);
+  const myId = getMyId(currentUser);
+  const myIds = useMemo(() => collectMyIds(currentUser), [currentUser]);
+  const isHr = role === 'Hr';
+  const isAdminOrManager = role === 'Admin' || role === 'Manager';
   const [list, setList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
   const [reviewingId, setReviewingId] = useState(null);
   const [reviewRating, setReviewRating] = useState('MEDIUM');
   const [reviewComment, setReviewComment] = useState('');
 
   const load = useCallback(async () => {
+    if (!effectiveTaskId) {
+      setList([]);
+      setLoading(false);
+      return;
+    }
     setError('');
     try {
-      const res = await fetch(API_ENDPOINTS.GET_TASK_SUBMISSIONS(taskId), { headers: getAuthHeaders() });
+      const res = await fetch(API_ENDPOINTS.GET_TASK_SUBMISSIONS(effectiveTaskId), { headers: getAuthHeaders() });
       const data = await safeReadJson(res);
       if (!res.ok) throw new Error(parseApiError(res, data, 'Could not load submissions'));
       const arr = unwrapResponse(data);
@@ -303,7 +307,7 @@ export default function SubmissionsPanel({ taskId, canReview, refreshKey = 0, on
     } finally {
       setLoading(false);
     }
-  }, [taskId]);
+  }, [effectiveTaskId]);
 
   useEffect(() => { load(); }, [load, refreshKey]);
 
@@ -351,6 +355,48 @@ export default function SubmissionsPanel({ taskId, canReview, refreshKey = 0, on
       toast.error('Error', err.message);
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const canDeleteItem = (s) => {
+    if (isHr || !s) return false;
+    if (typeof s.canDelete === 'boolean') return s.canDelete;
+    if (isAdminOrManager) return true;
+    const isOwner = s.employeeId != null && (myIds.has(String(s.employeeId)) || String(s.employeeId) === String(myId));
+    return isOwner && s.status !== 'APPROVED';
+  };
+
+  const handleDeleteSubmission = async (s) => {
+    if (!s?.id || deletingId || busyId) return;
+    if (!window.confirm('Permanently delete this task report/submission from the database? The parent task will be kept.')) {
+      return;
+    }
+    setDeletingId(s.id);
+    try {
+      const res = await fetch(API_ENDPOINTS.DELETE_TASK_SUBMISSION(s.id), {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      });
+      const data = await safeReadJson(res);
+      if (!res.ok || (typeof data?.status === 'number' && data.status >= 400)) {
+        throw new Error(parseApiError(res, data, 'Delete failed'));
+      }
+      const payload = unwrapResponse(data);
+      if (payload && payload.success === false) {
+        throw new Error(payload.message || 'Delete failed');
+      }
+      if (payload?.deletedCount === 0) {
+        toast.warning('Not Deleted', payload?.message || 'No matching report was deleted');
+      } else {
+        toast.success('Deleted', payload?.message || 'Report permanently deleted from database');
+      }
+      notifyTaskDataChanged('SubmissionsPanel');
+      await load();
+      onChanged?.();
+    } catch (err) {
+      toast.error('Delete Failed', err.message);
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -411,6 +457,16 @@ export default function SubmissionsPanel({ taskId, canReview, refreshKey = 0, on
                     <FaDownload size={10} /> {s.proofFileName || 'Download proof'}
                   </button>
                 )}
+                {canDeleteItem(s) && (
+                  <button
+                    type="button"
+                    className="tm-btn tm-btn-danger tm-btn-sm"
+                    disabled={deletingId === s.id || busyId === s.id}
+                    onClick={() => handleDeleteSubmission(s)}
+                  >
+                    <FaTimes size={10} /> {deletingId === s.id ? 'Deleting…' : 'Delete'}
+                  </button>
+                )}
               </div>
               {s.reviewComment && (
                 <div style={{ marginTop: 8, fontSize: 12, color: 'var(--tm-text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -420,14 +476,14 @@ export default function SubmissionsPanel({ taskId, canReview, refreshKey = 0, on
                   </span>
                 </div>
               )}
-              {canReview && s.status === 'SUBMITTED' && !isReviewOpen && (
+              {effectiveCanReview && s.status === 'SUBMITTED' && !isReviewOpen && (
                 <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                   <button type="button" className="tm-btn tm-btn-success tm-btn-sm" disabled={busyId === s.id} onClick={() => openReviewForm(s)}>
                     <FaCheck size={10} /> Review Submission
                   </button>
                 </div>
               )}
-              {canReview && s.status === 'SUBMITTED' && isReviewOpen && (
+              {effectiveCanReview && s.status === 'SUBMITTED' && isReviewOpen && (
                 <div style={{ marginTop: 12, padding: 12, background: '#f8fafc', borderRadius: 8, border: '1px solid #e2e8f0' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
                     <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--tm-text-secondary)' }}>Quality Rating:</span>

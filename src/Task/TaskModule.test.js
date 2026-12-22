@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import CreateTask from './CreateTask';
 import TaskList from './TaskList';
 import TaskDashboard from './TaskDashboard';
@@ -243,6 +243,80 @@ describe('Task Leave Availability & Overlap Blocking', () => {
     const submitBtn = screen.getByRole('button', { name: /Create Task/i });
     expect(submitBtn).not.toBeDisabled();
   });
+
+  test('CreateTask opens holiday popup on submit and extends deadline by holiday days', async () => {
+    let submittedPayload = null;
+    global.fetch.mockImplementation((url, options) => {
+      if (url.includes('/branches/list')) {
+        return okJson([{ id: 10, name: 'HQ' }]);
+      }
+      if (url.includes('/departments/list')) {
+        return okJson([{ id: 100, name: 'Engineering', branchId: 10 }]);
+      }
+      if (url.includes('/api/tasks/assignees')) {
+        return okJson([
+          {
+            departmentId: 100,
+            departmentName: 'Engineering',
+            employees: [{ id: 10, name: 'Priya Dev', branchId: 10, departmentId: 100, roleName: 'EMPLOYEE' }],
+          },
+        ]);
+      }
+      if (url.includes('/policies/attendance/active')) {
+        return okJson({ status: 200, response: { id: 1, weeklyOffPolicy: 'SUN_ONLY' } });
+      }
+      if (url.includes('/api/holidays')) {
+        return okJson({
+          status: 200,
+          response: [
+            { id: 5, name: 'Christmas Day', date: '2026-12-25' },
+            { id: 6, name: 'Boxing Day', date: '2026-12-26' },
+          ],
+        });
+      }
+      if (url.includes('/api/leaves/availability')) {
+        return okJson({ status: 200, response: [] });
+      }
+      if (url.includes('/api/tasks/overlap-check') || url.includes('leave-overlap')) {
+        return okJson({ status: 200, response: { hasOverlap: false } });
+      }
+      if (options?.method === 'POST') {
+        submittedPayload = JSON.parse(options.body);
+        return okJson({ status: 200, response: { id: 99, ...submittedPayload } });
+      }
+      return okJson([]);
+    });
+
+    render(<CreateTask />);
+    await screen.findByText('HQ');
+
+    const selects = screen.getAllByRole('combobox');
+    fireEvent.change(selects[0], { target: { value: '10' } });
+    fireEvent.change(selects[1], { target: { value: '100' } });
+    await screen.findByText(/Priya Dev/);
+    fireEvent.change(selects[2], { target: { value: '10' } });
+
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\., Redesign Q4/i), { target: { value: 'Holiday test task' } });
+    fireEvent.change(screen.getByLabelText(/Start Date/i), { target: { value: '2026-12-24' } });
+    fireEvent.change(screen.getByLabelText(/Deadline/i), { target: { value: '2026-12-26' } });
+
+    expect(await screen.findByText(/Christmas Day on 2026-12-25/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Create Task/i }));
+
+    const dialog = await screen.findByRole('dialog', { name: /Company Holiday Detected/i });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(/2 holidays/i);
+    expect(dialog).toHaveTextContent(/Christmas Day/i);
+    expect(dialog).toHaveTextContent(/Boxing Day/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /Extend by 3 days/i }));
+
+    await waitFor(() => {
+      expect(submittedPayload).not.toBeNull();
+      expect(submittedPayload.dueDate).toBe('2026-12-29T00:00:00');
+    });
+  });
 });
 
 describe('TaskDashboard Admin real ApiResponse binding', () => {
@@ -269,6 +343,9 @@ describe('TaskDashboard Admin real ApiResponse binding', () => {
 
   test('binds Admin wrapped ApiResponse payloads, tolerates null items, and renders drawer author', async () => {
     global.fetch.mockImplementation((url) => {
+      if (url.includes('/api/tasks/submissions/authorized')) {
+        return okJson({ status: 200, message: 'success', response: [] });
+      }
       if (url.includes('/api/tasks/501/submissions')) {
         return okJson({ status: 200, message: 'success', response: [] });
       }

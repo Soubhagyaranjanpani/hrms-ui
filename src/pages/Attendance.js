@@ -329,11 +329,13 @@ const MyAttendance = ({ user }) => {
     window.addEventListener('hrms_attendance_updated', handleSync);
     window.addEventListener('hrms_leave_updated', handleSync);
     window.addEventListener('hrms_active_policy_updated', handleSync);
+    window.addEventListener('hrms_client_verification_updated', handleSync);
 
     return () => {
       window.removeEventListener('hrms_attendance_updated', handleSync);
       window.removeEventListener('hrms_leave_updated', handleSync);
       window.removeEventListener('hrms_active_policy_updated', handleSync);
+      window.removeEventListener('hrms_client_verification_updated', handleSync);
     };
   }, [fetchAttendance]);
 
@@ -461,18 +463,44 @@ const MyAttendance = ({ user }) => {
     for (let day = 1; day <= daysInMonth; day++) {
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       const isToday = dateStr === today;
-      const statusClass = getDateStatusClass(dateStr);
-      const tooltip = getStatusTooltip(dateStr);
+      const record = getAttendanceForDate(dateStr);
+      const isClientSite = Boolean(record?.onSite);
+      const statusClass = isClientSite ? 'calendar-day-present' : getDateStatusClass(dateStr);
+      const tooltip = isClientSite
+        ? `PRESENT (Client Site Approved${record?.clientName ? `: ${record.clientName}` : ''})`
+        : getStatusTooltip(dateStr);
       const isFuture = isFutureDate(dateStr);
       
       days.push(
         <div
           key={day}
           className={`calendar-day ${statusClass} ${isToday ? 'calendar-day-today' : ''} ${isFuture && !statusClass ? 'calendar-day-future' : ''}`}
+          style={
+            isClientSite
+              ? { background: '#dcfce7', borderColor: '#86efac', color: '#15803d' }
+              : undefined
+          }
           title={tooltip}
         >
           <span className="calendar-day-number">{day}</span>
-          {statusClass && <span className="calendar-day-indicator"></span>}
+          {isClientSite ? (
+            <span
+              style={{
+                display: 'block',
+                fontSize: '9px',
+                fontWeight: 700,
+                lineHeight: 1.1,
+                color: '#15803d',
+                marginTop: '2px',
+                textAlign: 'center',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Client Site
+            </span>
+          ) : (
+            statusClass && <span className="calendar-day-indicator"></span>
+          )}
         </div>
       );
     }

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   FaCalendarAlt, FaClock, FaExternalLinkAlt,
   FaDownload, FaCheck, FaTimes, FaStar, FaExclamationCircle,
-  FaUserCheck, FaChevronDown
+  FaUserCheck, FaChevronDown, FaTrash
 } from 'react-icons/fa';
 import {
   API_ENDPOINTS,
@@ -37,6 +37,12 @@ const RATING_OPTIONS = [
 export default function DailyWorkReview({
   submission,
   canReview = false,
+  canDelete = false,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
+  onDelete,
+  deleting = false,
   onReviewed,
   defaultExpanded = false
 }) {
@@ -107,7 +113,7 @@ export default function DailyWorkReview({
 
       const data = await safeReadJson(response);
 
-      if (!response.ok) {
+      if (!response.ok || (typeof data?.status === 'number' && data.status >= 400)) {
         throw new Error(parseApiError(response, data, 'Review failed'));
       }
 
@@ -164,6 +170,17 @@ export default function DailyWorkReview({
         title="Click to expand submission details"
       >
         <div className="dwr-row-left">
+          {selectable && (
+            <input
+              type="checkbox"
+              checked={Boolean(selected)}
+              disabled={!canDelete || deleting}
+              onClick={(e) => e.stopPropagation()}
+              onChange={() => onToggleSelect?.(submission.id)}
+              aria-label={`Select report ${submission.id}`}
+              style={{ marginRight: 4, cursor: canDelete ? 'pointer' : 'not-allowed' }}
+            />
+          )}
           <span className="dwr-avatar" style={{ width: 22, height: 22, fontSize: 10, flexShrink: 0 }}>
             {employeeInitial}
           </span>
@@ -207,6 +224,22 @@ export default function DailyWorkReview({
           >
             {statusInfo.label}
           </span>
+          {canDelete && onDelete && (
+            <button
+              type="button"
+              className="dwr-expand-btn"
+              style={{ color: '#dc2626', borderColor: '#fecaca', background: '#fff' }}
+              disabled={deleting || isBusy}
+              title="Delete report permanently"
+              aria-label={`Delete report ${submission.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete(submission);
+              }}
+            >
+              <FaTrash size={9} />
+            </button>
+          )}
           <button
             type="button"
             className={`dwr-expand-btn ${expanded ? 'open' : ''}`}

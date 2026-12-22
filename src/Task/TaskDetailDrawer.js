@@ -52,7 +52,8 @@ export default function TaskDetailDrawer({
   const role = getNormalizedRole(currentUser);
   const isEmployee = role === 'Employee';
   const isManager = role === 'Manager';
-  const isAdminOrHr = role === 'Admin' || role === 'Hr';
+  const isHr = role === 'Hr';
+  const isAdmin = role === 'Admin';
 
   const [activeId, setActiveId] = useState(taskId);
   const [task, setTask] = useState(null);
@@ -190,9 +191,9 @@ export default function TaskDetailDrawer({
   const pct = Number(task?.progress || 0);
   const overdue = task ? isTaskOverdue(task) : false;
 
-  const canAccept = task?.status === 'PENDING_APPROVAL' && (isAssignee || isEmployee);
-  const canSubmitWork = (isAssignee || isEmployee) && ['IN_PROGRESS', 'CHANGE_REQUESTED'].includes(task?.status);
-  const canReviewComplete = !isEmployee && ['IN_REVIEW', 'IN_PROGRESS', 'CHANGE_REQUESTED'].includes(task?.status) && (isManager || isAdminOrHr);
+  const canAccept = !isHr && task?.status === 'PENDING_APPROVAL' && (isAssignee || isEmployee);
+  const canSubmitWork = !isHr && (isAssignee || isEmployee) && ['IN_PROGRESS', 'CHANGE_REQUESTED'].includes(task?.status);
+  const canReviewComplete = !isEmployee && !isHr && ['IN_REVIEW', 'IN_PROGRESS', 'CHANGE_REQUESTED'].includes(task?.status) && (isManager || isAdmin);
 
   return (
     <div className="tm-drawer-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Task Details">
@@ -480,8 +481,8 @@ export default function TaskDetailDrawer({
               {tab === 'updates' && (
                 <SubmissionsPanel
                   task={task}
-                  isManager={!isEmployee}
-                  isAssignee={isAssignee}
+                  isManager={!isEmployee && !isHr}
+                  isAssignee={isAssignee && !isHr}
                   onChanged={() => {
                     loadTask();
                     onTaskUpdated?.();

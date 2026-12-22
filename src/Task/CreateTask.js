@@ -24,9 +24,13 @@ import {
   inspectEmployeeScheduleOverlaps,
   isDateWeeklyOffForEmployee,
   findMatchingHolidayForEmployee,
+  calculateHolidayExtendedDeadline,
 } from '../utils/calendarPolicyUtils';
 import { getRosterAssignments, getShiftSystemSettings } from '../utils/rosterUtils';
 import LoadingSpinner from '../components/LoadingSpinner';
+import LeaveConflictModal from '../modules/task/components/LeaveConflictModal';
+import HolidayConflictModal from '../modules/task/components/HolidayConflictModal';
+import { taskApi } from '../modules/task/api/taskApi';
 import './TaskModule.css';
 
 const norm = (v) => (v == null ? '' : String(v).trim().toLowerCase());
@@ -144,6 +148,9 @@ export default function CreateTask({ user }) {
   const [availabilityError, setAvailabilityError] = useState('');
   const [checkingAvailability, setCheckingAvailability] = useState(false);
   const [confirmedOverlaps, setConfirmedOverlaps] = useState([]);
+  const [leaveOverlapEval, setLeaveOverlapEval] = useState(null);
+  const [leaveConflictModalOpen, setLeaveConflictModalOpen] = useState(false);
+  const [holidayConflictModalOpen, setHolidayConflictModalOpen] = useState(false);
   const [activePolicy, setActivePolicy] = useState(null);
   const [holidays, setHolidays] = useState([]);
   const rosterMap = useMemo(() => getRosterAssignments(), []);
@@ -231,10 +238,8 @@ export default function CreateTask({ user }) {
             }
           }
         } else if (isAdmin) {
-          const managers = loadedEmployees.filter(e => normalizeRole(e.roleName || e.role) === 'Manager');
-          if (managers.length > 0) {
-            loadedEmployees = managers;
-          }
+          // Admin assigns top-level tasks ONLY to Managers
+          loadedEmployees = loadedEmployees.filter(e => normalizeRole(e.roleName || e.role) === 'Manager');
         }
 
         setBranches(scopedBranches);
@@ -300,10 +305,8 @@ export default function CreateTask({ user }) {
             failClosed: true,
           });
         } else if (isAdmin) {
-          const managers = list.filter(e => normalizeRole(e.roleName || e.role) === 'Manager');
-          if (managers.length > 0 || list.some(e => Boolean(e.roleName || e.role))) {
-            list = managers;
-          }
+          // Admin assigns top-level tasks ONLY to Managers
+          list = list.filter(e => normalizeRole(e.roleName || e.role) === 'Manager');
         }
         setDeptAssignees(list);
       } catch {
@@ -512,6 +515,12 @@ export default function CreateTask({ user }) {
         }
         const rows = extractArray(unwrapResponse(json) || json?.response || json);
         setConfirmedOverlaps(rows);
+        try {
+          const evalRes = await taskApi.checkLeaveOverlap(form.assignee, checkStart, checkEnd);
+          if (active) setLeaveOverlapEval(evalRes || null);
+        } catch {
+          if (active) setLeaveOverlapEval(null);
+        }
       } catch (err) {
         if (active) {
           setConfirmedOverlaps([]);
@@ -598,12 +607,38 @@ export default function CreateTask({ user }) {
       return;
     }
 
-    if (confirmedOverlaps.length > 0) {
+    if (leaveOverlapEval?.hasOverlap || confirmedOverlaps.length > 0) {
+      if (leaveOverlapEval?.hasOverlap) {
+        setLeaveConflictModalOpen(true);
+        return;
+      }
+      try {
+        const checkStart = form.startDate || form.deadline;
+        const checkEnd = form.deadline || form.startDate;
+        const freshEval = await taskApi.checkLeaveOverlap(form.assignee, checkStart, checkEnd);
+        if (freshEval?.hasOverlap) {
+          setLeaveOverlapEval(freshEval);
+          setLeaveConflictModalOpen(true);
+          return;
+        }
+      } catch {
+        // fallback if overlap-check endpoint unavailable
+      }
       const overlapText = confirmedOverlaps.map(o => o.summaryLabel).filter(Boolean).join(' ');
       toast.error('Approved Leave Overlap', overlapText || 'Selected employee is on approved leave during these dates');
       return;
     }
 
+    if (scheduleOverlaps.hasNonWorkingOverlap) {
+      setHolidayConflictModalOpen(true);
+      return;
+    }
+
+    await persistTaskPayload();
+  };
+
+  const persistTaskPayload = async (extensionOptions = {}, deadlineOverride = null) => {
+    const effectiveDeadline = deadlineOverride || form.deadline;
     const payload = {
       title: form.title.trim(),
       description: form.description.trim() || null,
@@ -612,9 +647,11 @@ export default function CreateTask({ user }) {
       departmentId: Number(form.dept),
       branchId: Number(form.branch),
       startDate: form.startDate ? `${form.startDate}T00:00:00` : null,
-      dueDate: form.deadline ? `${form.deadline}T00:00:00` : null,
+      dueDate: effectiveDeadline ? `${effectiveDeadline}T00:00:00` : null,
       effort: form.effort?.trim() || null,
       tags: form.tags?.trim() || null,
+      note: form.note?.trim() || null,
+      ...extensionOptions,
     };
 
     submittingRef.current = true;
@@ -631,6 +668,8 @@ export default function CreateTask({ user }) {
       const res = await fetch(url, { method, headers: getAuthHeaders(), body: JSON.stringify(payload) });
       const data = await safeReadJson(res);
       if (!res.ok) throw new Error(parseApiError(res, data, `Failed to ${isEditing ? 'update' : 'create'} task`));
+      setLeaveConflictModalOpen(false);
+      setHolidayConflictModalOpen(false);
       toast.success(isEditing ? 'Task Updated' : 'Task Created', `"${form.title.trim()}" has been ${isEditing ? 'updated' : 'created'} successfully`);
       notifyTaskDataChanged();
       navigate('/TaskList');
@@ -679,6 +718,39 @@ export default function CreateTask({ user }) {
     });
   }, [selectedEmpObj, form.branch, form.startDate, form.deadline, activePolicy, holidays, rosterMap, shiftSystemSettings]);
 
+  const holidayExtensionSuggestion = useMemo(() => {
+    if (!scheduleOverlaps.hasNonWorkingOverlap || !form.deadline) {
+      return { suggestedDeadline: form.deadline || '', extensionDays: 0, holidayCount: 0, weeklyOffCount: 0 };
+    }
+    const empWithBranch = selectedEmpObj
+      ? {
+          ...selectedEmpObj,
+          branchId: selectedEmpObj.branchId ?? (form.branch ? Number(form.branch) : null),
+        }
+      : null;
+    return calculateHolidayExtendedDeadline({
+      deadline: form.deadline,
+      holidayDates: scheduleOverlaps.holidayDates,
+      weeklyOffDates: scheduleOverlaps.weeklyOffDates,
+      employee: empWithBranch,
+      holidays,
+      activePolicy,
+      rosterMap,
+      shiftSystemSettings,
+    });
+  }, [
+    scheduleOverlaps.hasNonWorkingOverlap,
+    scheduleOverlaps.holidayDates,
+    scheduleOverlaps.weeklyOffDates,
+    form.deadline,
+    selectedEmpObj,
+    form.branch,
+    holidays,
+    activePolicy,
+    rosterMap,
+    shiftSystemSettings,
+  ]);
+
   const todayScheduleStatus = useMemo(() => {
     if (!selectedEmpObj) return null;
     const todayStr = toLocalDateStr(new Date());
@@ -725,16 +797,20 @@ export default function CreateTask({ user }) {
 
   if (loadingDrops) return <LoadingSpinner message="Loading form data…" />;
 
-  if (userRole === 'Employee') {
+  if (userRole === 'Employee' || userRole === 'Hr') {
     return (
       <div className="tm-page tm-page--narrow">
         <div className="tm-card tm-card--padded" style={{ textAlign: 'center', padding: 36 }}>
-          <h2 className="tm-title" style={{ marginBottom: 8 }}>Access Restricted</h2>
+          <h2 className="tm-title" style={{ marginBottom: 8 }}>
+            {userRole === 'Hr' ? 'Read-Only Access' : 'Access Restricted'}
+          </h2>
           <p className="tm-subtitle" style={{ justifyContent: 'center', marginBottom: 16 }}>
-            Employees cannot create or edit tasks. View your assigned tasks in the directory.
+            {userRole === 'Hr'
+              ? 'HR role has strictly read-only access for task management.'
+              : 'Employees cannot create or edit tasks. View your assigned tasks in the directory.'}
           </p>
           <button type="button" className="tm-btn tm-btn-primary" onClick={() => navigate('/TaskList')}>
-            <FaArrowLeft size={11} /> Back to My Tasks
+            <FaArrowLeft size={11} /> Back to Task List
           </button>
         </div>
       </div>
@@ -1257,6 +1333,35 @@ export default function CreateTask({ user }) {
           <button type="button" className="tm-btn tm-btn-secondary" onClick={() => navigate('/TaskList')}>
             Cancel
           </button>
+          {(leaveOverlapEval?.hasOverlap || confirmedOverlaps.length > 0) && (
+            <button
+              type="button"
+              className="tm-btn tm-btn-secondary"
+              style={{ borderColor: '#F59E0B', color: '#B45309', background: '#FFFBEB' }}
+              disabled={submitting || checkingAvailability}
+              onClick={() => {
+                if (leaveOverlapEval) {
+                  setLeaveConflictModalOpen(true);
+                } else {
+                  const first = confirmedOverlaps[0] || {};
+                  setLeaveOverlapEval({
+                    employeeId: Number(form.assignee),
+                    employeeName: selectedEmpObj ? cleanPersonName(selectedEmpObj.name) : first.employeeName,
+                    originalStartDate: form.startDate || form.deadline,
+                    originalEndDate: form.deadline,
+                    totalScheduledWorkingDays: 1,
+                    approvedLeaveDays: confirmedOverlaps.length,
+                    availableWorkingDays: 0,
+                    suggestedDeadline: form.deadline,
+                    summaryMessage: first.summaryLabel || 'Employee has approved leave overlapping the task dates.',
+                  });
+                  setLeaveConflictModalOpen(true);
+                }
+              }}
+            >
+              Resolve Leave Conflict
+            </button>
+          )}
           <button
             type="submit"
             className="tm-btn tm-btn-primary"
@@ -1269,6 +1374,53 @@ export default function CreateTask({ user }) {
           </button>
         </div>
       </form>
+
+      {leaveConflictModalOpen && leaveOverlapEval && (
+        <LeaveConflictModal
+          overlapData={leaveOverlapEval}
+          busy={submitting}
+          onApplySuggestedExtension={async (evalData) => {
+            const suggested = evalData.suggestedDeadline;
+            setForm((p) => ({ ...p, deadline: suggested }));
+            await persistTaskPayload({
+              applySuggestedExtension: true,
+              suggestedDueDate: evalData.suggestedDueDateTime || `${suggested}T18:00:00`,
+            });
+          }}
+          onKeepOriginalDeadline={async (reason) => {
+            await persistTaskPayload({
+              keepOriginalDeadlineReason: reason,
+            });
+          }}
+          onSelectAnotherEmployee={() => {
+            setLeaveConflictModalOpen(false);
+            setLeaveOverlapEval(null);
+            setConfirmedOverlaps([]);
+            setForm((p) => ({ ...p, assignee: '' }));
+          }}
+          onCancel={() => setLeaveConflictModalOpen(false)}
+        />
+      )}
+
+      {holidayConflictModalOpen && scheduleOverlaps.hasNonWorkingOverlap && (
+        <HolidayConflictModal
+          holidayDates={scheduleOverlaps.holidayDates}
+          weeklyOffDates={scheduleOverlaps.weeklyOffDates}
+          originalDeadline={form.deadline}
+          suggestedDeadline={holidayExtensionSuggestion.suggestedDeadline}
+          extensionDays={holidayExtensionSuggestion.extensionDays}
+          busy={submitting}
+          onExtendDeadline={async (newDeadline) => {
+            const target = newDeadline || holidayExtensionSuggestion.suggestedDeadline;
+            setForm((p) => ({ ...p, deadline: target }));
+            await persistTaskPayload({}, target);
+          }}
+          onProceedAnyway={async () => {
+            await persistTaskPayload();
+          }}
+          onCancel={() => setHolidayConflictModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

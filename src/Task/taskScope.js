@@ -230,7 +230,7 @@ export const scopeEmployeesForRole = (employees, user, departments = [], options
     const empRole = emp.roleName || emp.role;
     const normalizedEmpRole = empRole ? normalizeRole(empRole) : null;
     if (userRole === 'Hr') {
-      // HR can assign tasks to Managers and review Employees
+      // HR has read-only org visibility over Employees and Managers
       if (normalizedEmpRole && normalizedEmpRole !== 'Employee' && normalizedEmpRole !== 'Manager') return false;
       return true;
     }
@@ -593,9 +593,8 @@ export const canUserEditTask = (task, user, scopedEmployees = []) => {
   if (!task) return false;
   const currentUser = user || getStoredUser();
   const role = getNormalizedRole(currentUser);
-  if (role === 'Employee') return false;
+  if (role === 'Employee' || role === 'Hr') return false;
   if (role === 'Admin') return !(task.parentTaskId || task.parentId);
-  if (role === 'Hr') return true;
 
   if (role === 'Manager') {
     const { myIds, myName } = getMyOrgScope(scopedEmployees, currentUser);

@@ -13,11 +13,12 @@
 
 
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import 'bootstrap/dist/js/bootstrap.bundle.min.js';
 import './styles/global.css';
+
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Employees from './pages/Employees';
@@ -26,7 +27,6 @@ import Payroll from './pages/Payroll';
 import SalaryStructure from './pages/SalaryStructure';
 import LeaveManagement from './Leave/LeaveManagement';
 import Recruitment from './pages/Recruitment';
-import Performance from './Task/Performance';
 import Training from './pages/Training';
 import Documents from './pages/Documents';
 import PayrollDashboard from './pages/PayrollDashboard';
@@ -44,12 +44,6 @@ import AttendanceReport from './pages/AttendanceReport';
 import RosterManagement from './pages/RosterManagement';
 import MyRoster from './pages/MyRoster';
 import Profile from './pages/Profile';
-import TaskDashboard from './Task/TaskDashboard';
-import CreateTask from './Task/CreateTask';
-import TaskList from './Task/TaskList';
-import TaskDetail from './Task/TaskDetail';
-import DailyWorkDashboard from './Task/DailyWorkDashboard';
-import TaskProgressChart from './Task/TaskProgressChart';
 import ChatBot from './components/ChatBot';
 import SalaryConfig from './pages/SalaryConfigPage';
 import EmployeeGrade from './pages/EmployeeGradePage';
@@ -91,7 +85,6 @@ import LeaveBalanceManager from './Leave/LeaveBalanceManager';
 import LeaveCalendar from './Leave/LeaveCalendar';
 import LeaveDashboard from './Leave/LeaveDashboard';
 import HolidayManagement from './Leave/HolidayManagement';
-import StartPerformanceReview from './Task/StartPerformanceReview';
 import Skills from './Masters/Skills';
 import LeaveTypes from './Masters/Leave';
 import DeviceManagement from './pages/DeviceManagement';
@@ -112,6 +105,14 @@ import { BiCurrentLocation } from 'react-icons/bi';
 import MyLoans from './Loan_Advance/MyLoan';
 import LoanApproval from './Loan_Advance/Loan _Approval';
 import ClientSiteWork from './pages/ClientSiteWork';
+
+const TaskWorkspacePage = lazy(() => import('./modules/task/TaskWorkspacePage'));
+const TaskProgressDashboard = lazy(() => import('./modules/task/pages/TaskProgressDashboard'));
+const PerformanceDashboard = lazy(() => import('./modules/task/pages/PerformanceDashboard'));
+const CreateTask = lazy(() => import('./Task/CreateTask'));
+const TaskDetail = lazy(() => import('./Task/TaskDetail'));
+const DailyWorkDashboard = lazy(() => import('./Task/DailyWorkDashboard'));
+const StartPerformanceReview = lazy(() => import('./Task/StartPerformanceReview'));
 
 
 
@@ -202,7 +203,8 @@ function App() {
           <Route path="salary-structure" element={<SalaryStructure user={currentUser} />} />
           <Route path="payroll-dashboard" element={<PayrollDashboard user={currentUser} />} />
           <Route path="leaves" element={<LeaveManagement user={currentUser} />} />
-          <Route path="performance" element={<Performance user={currentUser} />} />
+          <Route path="performance" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading performance…</div>}><PerformanceDashboard user={currentUser} /></Suspense>} />
+          <Route path="Performance" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading performance…</div>}><PerformanceDashboard user={currentUser} /></Suspense>} />
           <Route path="training" element={<Training user={currentUser} />} />
           <Route path="documents" element={<Documents user={currentUser} />} />
           <Route path="reports" element={<Reports user={currentUser} />} />
@@ -227,70 +229,77 @@ function App() {
           <Route path="leaveCalendar" element={<LeaveCalendar user={currentUser} />} />
           <Route path="LeaveDashboard" element={<LeaveDashboard user={currentUser} />} />
           <Route path="holidays" element={<HolidayManagement user={currentUser} />} />
-          <Route path="TaskDashboard" element={<TaskDashboard user={currentUser} />} />
-          <Route path="CreateTask" element={<CreateTask user={currentUser} />} />
-          <Route path="TaskList" element={<TaskList user={currentUser} />} />
-          <Route path="TaskDetail" element={<TaskDetail user={currentUser} />} />
-          <Route path="DailyWork" element={<DailyWorkDashboard user={currentUser} />} />
-          <Route path="TaskProgress" element={<TaskProgressChart user={currentUser} />} />
-          <Route path="PerformanceReview" element={<StartPerformanceReview user={currentUser} />} />
+          <Route path="tasks" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading tasks…</div>}><TaskWorkspacePage user={currentUser} defaultTab="list" /></Suspense>} />
+          <Route path="tasks/overview" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading tasks…</div>}><TaskWorkspacePage user={currentUser} defaultTab="overview" /></Suspense>} />
+          <Route path="tasks/board" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading tasks…</div>}><TaskWorkspacePage user={currentUser} defaultTab="board" /></Suspense>} />
+          <Route path="tasks/calendar" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading tasks…</div>}><TaskWorkspacePage user={currentUser} defaultTab="calendar" /></Suspense>} />
+          <Route path="tasks/my" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading tasks…</div>}><TaskWorkspacePage user={currentUser} defaultTab="my" /></Suspense>} />
+          <Route path="tasks/reports" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading tasks…</div>}><TaskWorkspacePage user={currentUser} defaultTab="reports" /></Suspense>} />
+          <Route path="TaskDashboard" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading tasks…</div>}><TaskWorkspacePage user={currentUser} defaultTab="overview" /></Suspense>} />
+          <Route path="CreateTask" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading…</div>}><CreateTask user={currentUser} /></Suspense>} />
+          <Route path="TaskList" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading tasks…</div>}><TaskWorkspacePage user={currentUser} defaultTab="list" /></Suspense>} />
+          <Route path="TaskCalendar" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading calendar…</div>}><TaskWorkspacePage user={currentUser} defaultTab="calendar" /></Suspense>} />
+          <Route path="TaskDetail" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading task…</div>}><TaskDetail user={currentUser} /></Suspense>} />
+          <Route path="DailyWork" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading daily work…</div>}><DailyWorkDashboard user={currentUser} /></Suspense>} />
+          <Route path="TaskProgress" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading progress…</div>}><TaskProgressDashboard user={currentUser} /></Suspense>} />
+          <Route path="PerformanceReview" element={<Suspense fallback={<div style={{ padding: 24 }}>Loading…</div>}><StartPerformanceReview user={currentUser} /></Suspense>} />
           <Route path="skills" element={<Skills user={currentUser} />} />
           <Route path="leave" element={<LeaveTypes user={currentUser} />} />
           <Route path="certification" element={<Certification user={currentUser} />} />
           <Route path="CreateServiceBook" element={<CreateServiceBook user={currentUser} />} />
-          <Route path ="AppointmentDetail" element={<AppointmentDetail user={currentUser} />} />
+          <Route path="AppointmentDetail" element={<AppointmentDetail user={currentUser} />} />
           <Route path="ConfirmationDetails" element={<ConfirmationDetails user={currentUser} />} />
           <Route path="PromotionHistory" element={<PromotionHistory user={currentUser} />} />
           <Route path="TransferHistory" element={<TransferHistory user={currentUser} />} />
           <Route path="DeputationManagement" element={<DeputationManagement user={currentUser} />} />
           <Route path="PayRevisionHistory" element={<PayRevisionHistory user={currentUser} />} />
-          <Route path="DisciplinaryRecords" element={<DisciplinaryRecords user={currentUser}/>}/>
-          <Route path="AwardsHistory" element={<AwardsHistory user={currentUser}/>}/>
-          <Route path="TrainingHistory" element={<TrainingHistory user={currentUser}/>}/>
-          <Route path="Retirement" element={<Retirement user={currentUser}/>}/>
-          <Route path="Timeline" element={<Timeline user={currentUser}/>}/>
-          <Route path="DocumentsRepository" element={<DocumentsRepository user={currentUser}/>}/>
-          <Route path="ServiceBookHistory" element={<ServiceBookHistory user={currentUser}/>}/>
-          <Route path="AuditTrail" element={<AuditTrail user={BiCurrentLocation}/>}/>
-          <Route path="ServicebookReport" element={<ServicebookReport user={currentUser}/>}/>
-          <Route path="EmployeeDesignation" element={<EmployeeDesignation user={currentUser}/>}/>
-          <Route path="EmployeeSkillMaster" element={<EmployeeskillMaster user={currentUser}/>}/>
-          <Route path="DocumentsAction" element={<DocumentsAction user={currentUser}/>}/>
+          <Route path="DisciplinaryRecords" element={<DisciplinaryRecords user={currentUser} />} />
+          <Route path="AwardsHistory" element={<AwardsHistory user={currentUser} />} />
+          <Route path="TrainingHistory" element={<TrainingHistory user={currentUser} />} />
+          <Route path="Retirement" element={<Retirement user={currentUser} />} />
+          <Route path="Timeline" element={<Timeline user={currentUser} />} />
+          <Route path="DocumentsRepository" element={<DocumentsRepository user={currentUser} />} />
+          <Route path="ServiceBookHistory" element={<ServiceBookHistory user={currentUser} />} />
+          <Route path="AuditTrail" element={<AuditTrail user={BiCurrentLocation} />} />
+          <Route path="ServicebookReport" element={<ServicebookReport user={currentUser} />} />
+          <Route path="EmployeeDesignation" element={<EmployeeDesignation user={currentUser} />} />
+          <Route path="EmployeeSkillMaster" element={<EmployeeskillMaster user={currentUser} />} />
+          <Route path="DocumentsAction" element={<DocumentsAction user={currentUser} />} />
           <Route path="SalaryConfig" element={<SalaryConfig user={currentUser} />} />
           <Route path="EmployeeGrade" element={<EmployeeGrade user={currentUser} />} />
           <Route path="reports" element={<Reports user={currentUser} />} />
-          <Route path="SourceMaster" element={<SourceMaster user={currentUser}/>} />
-          <Route path="InterviewType" element={<InterviewType user={currentUser}/>}/>
-          <Route path="InterviewRound" element={<InterviewRound user={currentUser}/>}/>
-         <Route path="CandidateStatus" element={<CandidateStatus user={currentUser}/>}/>
-         <Route path="RejectionReason" element={<RejectionReason user={currentUser}/>}/>
-         <Route path="OfferStatus" element={<OfferStatus user={currentUser}/>}/>
-         <Route path="NoticePeriod" element={<NoticePeriod user={currentUser}/>}/>
-         <Route path="SkillMaster" element={<SkillMaster user={currentUser}/>}/>
-         <Route path="InterviewPanel" element={<InterviewPanel user={currentUser}/>}/>
-          <Route path="JobLocation" element={<JobLocation user={currentUser}/>}/>
-          <Route path="DeviceManagement" element={<DeviceManagement user={currentUser}/>}/>
-          <Route path="DeviceConfiguration" element={<DeviceConfiguration user={currentUser}/>}/>
-          <Route path="DeviceBranchMapping" element={<DeviceBranchMapping user={currentUser}/>}/>
-          <Route path="EmployeeDeviceMapping" element={<EmployeeDeviceMapping user={currentUser}/>}/>
-          <Route path="AttendanceSynchronize" element={<AttendanceSynchronize user={currentUser}/>}/>
-          <Route path="AttendanceExceptions" element={<AttendanceExceptions user={currentUser}/>}/>
-          <Route path="DeviceHealthDashboard" element={<DeviceHealthDashboard user={currentUser}/>}/>
-          <Route path="DeviceAuditTrail" element={<DeviceAuditTrail user={currentUser}/>}/>
-          <Route path="SynchronizationDashboard" element={<SynchronizationDashboard user={currentUser}/>}/>
-          <Route path="Country" element={<Country user={currentUser}/>}/>
-          <Route path="State" element={<State user={currentUser}/>}/>
-          <Route path="City" element={<City user={currentUser}/>}/>
-          <Route path="WorkMode" element={<WorkMode user={currentUser}/>}/>
-          <Route path="LoanApplicationForm" element={<LoanApplicationForm user={currentUser}/>}/>
-          <Route path ="MyLoan" element={<MyLoans user={currentUser}/>}/>
-          <Route path="LoanApproval" element={<LoanApproval user={currentUser}/>}/>
-          <Route path="client-site-work" element={<ClientSiteWork user={currentUser}/>}/>
-          <Route path="ClientSiteWork" element={<ClientSiteWork user={currentUser}/>}/>
-          <Route path="client-site-verification" element={<ClientSiteWork user={currentUser}/>}/>
-          <Route path="client-verification" element={<ClientSiteWork user={currentUser}/>}/>
-          <Route path="ClientVerification" element={<ClientSiteWork user={currentUser}/>}/>
-          <Route path="client-site-approvals" element={<ClientSiteWork user={currentUser} defaultTab="approvals"/>}/>
+          <Route path="SourceMaster" element={<SourceMaster user={currentUser} />} />
+          <Route path="InterviewType" element={<InterviewType user={currentUser} />} />
+          <Route path="InterviewRound" element={<InterviewRound user={currentUser} />} />
+          <Route path="CandidateStatus" element={<CandidateStatus user={currentUser} />} />
+          <Route path="RejectionReason" element={<RejectionReason user={currentUser} />} />
+          <Route path="OfferStatus" element={<OfferStatus user={currentUser} />} />
+          <Route path="NoticePeriod" element={<NoticePeriod user={currentUser} />} />
+          <Route path="SkillMaster" element={<SkillMaster user={currentUser} />} />
+          <Route path="InterviewPanel" element={<InterviewPanel user={currentUser} />} />
+          <Route path="JobLocation" element={<JobLocation user={currentUser} />} />
+          <Route path="DeviceManagement" element={<DeviceManagement user={currentUser} />} />
+          <Route path="DeviceConfiguration" element={<DeviceConfiguration user={currentUser} />} />
+          <Route path="DeviceBranchMapping" element={<DeviceBranchMapping user={currentUser} />} />
+          <Route path="EmployeeDeviceMapping" element={<EmployeeDeviceMapping user={currentUser} />} />
+          <Route path="AttendanceSynchronize" element={<AttendanceSynchronize user={currentUser} />} />
+          <Route path="AttendanceExceptions" element={<AttendanceExceptions user={currentUser} />} />
+          <Route path="DeviceHealthDashboard" element={<DeviceHealthDashboard user={currentUser} />} />
+          <Route path="DeviceAuditTrail" element={<DeviceAuditTrail user={currentUser} />} />
+          <Route path="SynchronizationDashboard" element={<SynchronizationDashboard user={currentUser} />} />
+          <Route path="Country" element={<Country user={currentUser} />} />
+          <Route path="State" element={<State user={currentUser} />} />
+          <Route path="City" element={<City user={currentUser} />} />
+          <Route path="WorkMode" element={<WorkMode user={currentUser} />} />
+          <Route path="LoanApplicationForm" element={<LoanApplicationForm user={currentUser} />} />
+          <Route path="MyLoan" element={<MyLoans user={currentUser} />} />
+          <Route path="LoanApproval" element={<LoanApproval user={currentUser} />} />
+          <Route path="client-site-work" element={<ClientSiteWork user={currentUser} />} />
+          <Route path="ClientSiteWork" element={<ClientSiteWork user={currentUser} />} />
+          <Route path="client-site-verification" element={<ClientSiteWork user={currentUser} />} />
+          <Route path="client-verification" element={<ClientSiteWork user={currentUser} />} />
+          <Route path="ClientVerification" element={<ClientSiteWork user={currentUser} />} />
+          <Route path="client-site-approvals" element={<ClientSiteWork user={currentUser} defaultTab="approvals" />} />
         </Route>
       </Routes>
     </Router>

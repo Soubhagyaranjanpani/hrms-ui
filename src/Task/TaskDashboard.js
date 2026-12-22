@@ -146,7 +146,7 @@ export default function TaskDashboard({ user }) {
   const isAdmin     = userRole === 'Admin';
   const isHR        = userRole === 'Hr';
   const isManager   = userRole === 'Manager';
-  const canCreate   = ['Admin', 'Hr', 'Manager'].includes(userRole);
+  const canCreate   = ['Admin', 'Manager'].includes(userRole);
 
   const [tasks,       setTasks]       = useState([]);
   const [submissions, setSubmissions] = useState([]);
@@ -236,34 +236,59 @@ export default function TaskDashboard({ user }) {
 
       setTasks(rawTasks);
 
-      // Load authorized task submissions for accurate Pending Reviews & Employee Feedback
+      // Load authorized task submissions in a single consolidated request (eliminates N+1 per-task calls)
       const authorizedTasks = scopeTasksForCurrentUser(rawTasks, currentUser, scopedEmps, nextDepts, {
         poolLoaded: isPoolLoaded,
       });
       const uniqueTasks = flattenUniqueTasks(authorizedTasks);
-      const subResults = await Promise.allSettled(
-        uniqueTasks.slice(0, 60).map(t =>
-          fetch(API_ENDPOINTS.GET_TASK_SUBMISSIONS(t.id), { headers })
-            .then(async r => (r.ok ? unwrapResponse(await safeReadJson(r)) : []))
-            .then(arr => (Array.isArray(arr) ? arr : []))
-        )
-      );
-
       const { myIds } = getMyOrgScope(scopedEmps, currentUser);
       const subMap = new Map();
-      subResults.forEach(res => {
-        if (res.status !== 'fulfilled') return;
-        res.value.forEach(s => {
-          if (!s || s.id == null) return;
-          if (isEmployee && s.employeeId != null && myIds.size > 0 && !myIds.has(String(s.employeeId))) {
-            return;
-          }
-          subMap.set(String(s.id), {
-            ...s,
-            employeeName: cleanPersonName(s.employeeName),
+
+      let loadedBulk = false;
+      try {
+        const bulkRes = await fetch(API_ENDPOINTS.GET_AUTHORIZED_SUBMISSIONS, { headers });
+        const bulkJson = await safeReadJson(bulkRes);
+        if (bulkRes.ok && !(typeof bulkJson?.status === 'number' && bulkJson.status >= 400)) {
+          const body = unwrapResponse(bulkJson);
+          const arr = Array.isArray(body) ? body : extractArray(bulkJson);
+          arr.forEach(s => {
+            if (!s || s.id == null) return;
+            if (isEmployee && s.employeeId != null && myIds.size > 0 && !myIds.has(String(s.employeeId))) {
+              return;
+            }
+            subMap.set(String(s.id), {
+              ...s,
+              employeeName: cleanPersonName(s.employeeName),
+            });
+          });
+          loadedBulk = true;
+        }
+      } catch {
+        loadedBulk = false;
+      }
+
+      if (!loadedBulk) {
+        const subResults = await Promise.allSettled(
+          uniqueTasks.slice(0, 60).map(t =>
+            fetch(API_ENDPOINTS.GET_TASK_SUBMISSIONS(t.id), { headers })
+              .then(async r => (r.ok ? unwrapResponse(await safeReadJson(r)) : []))
+              .then(arr => (Array.isArray(arr) ? arr : []))
+          )
+        );
+        subResults.forEach(res => {
+          if (res.status !== 'fulfilled') return;
+          res.value.forEach(s => {
+            if (!s || s.id == null) return;
+            if (isEmployee && s.employeeId != null && myIds.size > 0 && !myIds.has(String(s.employeeId))) {
+              return;
+            }
+            subMap.set(String(s.id), {
+              ...s,
+              employeeName: cleanPersonName(s.employeeName),
+            });
           });
         });
-      });
+      }
 
       const mergedSubs = [...subMap.values()].sort((a, b) =>
         String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''))
